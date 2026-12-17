@@ -15,11 +15,11 @@
 #include "esp_err.h"
 
 typedef struct {
-    bool present;       // hay bateria conectada
-    bool charging;      // esta cargando ahora mismo
-    bool vbus;          // hay alimentacion externa por USB
-    int8_t percent;     // 0..100, -1 si no se sabe
-    uint16_t millivolts;// tension de la celda
+    bool present; // hay bateria conectada
+    bool charging; // esta cargando ahora mismo
+    bool vbus; // hay alimentacion externa por USB
+    int8_t percent; // 0..100, -1 si no se sabe
+    uint16_t millivolts; // tension de la celda
 } pmu_status_t;
 
 esp_err_t pmu_init(i2c_master_bus_handle_t bus);
@@ -27,12 +27,13 @@ esp_err_t pmu_init(i2c_master_bus_handle_t bus);
 // Lecturas cacheadas ~2 s: consultarlo por I2C en cada frame provoca
 // parpadeos de brillo (lección de CapsuleRadar).
 esp_err_t pmu_read(pmu_status_t *out);
+
 bool pmu_available(void);
 
 // Diagnostico de carga: limite de corriente de entrada desde el USB y
 // corriente de carga de la bateria, en mA. Si la bateria carga despacio, lo
 // primero es mirar si alguno de los dos esta bajo.
-esp_err_t pmu_charge_limits(uint16_t *input_ma, uint16_t *charge_ma);
+esp_err_t pmu_charge_limits(uint16_t * input_ma, uint16_t * charge_ma);
 
 // Corriente de carga de la bateria. El AXP2101 arranca con 200 mA de fabrica,
 // que con una celda de 1000 mAh son casi 5 horas para llenarla. Solo admite

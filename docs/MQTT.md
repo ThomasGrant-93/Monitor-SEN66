@@ -59,10 +59,10 @@ systemctl is-active mosquitto && ss -lntp | grep 1883
 
 En el panel del aparato, el campo **prefijo MQTT** decide si se anuncia solo:
 
-| Valor | Efecto |
-|---|---|
-| `homeassistant` (por defecto) | Publica el autodescubrimiento y HA crea el aparato con sus 11 entidades |
-| vacio | No publica descubrimiento. Es lo que quieres **si usas Homebridge** y no HA |
+| Valor                         | Efecto                                                                      |
+|-------------------------------|-----------------------------------------------------------------------------|
+| `homeassistant` (por defecto) | Publica el autodescubrimiento y HA crea el aparato con sus 11 entidades     |
+| vacio                         | No publica descubrimiento. Es lo que quieres **si usas Homebridge** y no HA |
 
 Dejarlo vacio con Homebridge no es cosmetico: si no, quedan once mensajes
 retenidos de configuracion en el broker que nadie consume.
@@ -118,13 +118,13 @@ mosquitto_sub -h localhost -u monitor -P 'TU-CONTRASENA' -t 'homeassistant/#' -v
 
 ## Si no conecta
 
-| Sintoma | Causa habitual |
-|---|---|
+| Sintoma                                                     | Causa habitual                                                     |
+|-------------------------------------------------------------|--------------------------------------------------------------------|
 | El aparato dice que no conecta y el broker no registra nada | Mosquitto sigue solo en localhost: falta el `listener` del punto 1 |
-| El log del broker dice `Connection refused: not authorised` | Usuario o contrasena mal, o falta `password_file` |
-| Conecta y se cae cada pocos segundos | Dos clientes con el mismo *client id*: se echan mutuamente |
-| HA no crea el aparato | Prefijo vacio, o la integracion MQTT no esta anadida en HA |
-| Los valores se quedan clavados | Mira `status`: si pone `offline`, el que se cayo es el aparato |
+| El log del broker dice `Connection refused: not authorised` | Usuario o contrasena mal, o falta `password_file`                  |
+| Conecta y se cae cada pocos segundos                        | Dos clientes con el mismo *client id*: se echan mutuamente         |
+| HA no crea el aparato                                       | Prefijo vacio, o la integracion MQTT no esta anadida en HA         |
+| Los valores se quedan clavados                              | Mira `status`: si pone `offline`, el que se cayo es el aparato     |
 
 Para ver que pasa en el broker:
 

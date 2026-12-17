@@ -85,12 +85,13 @@ static const char *TAG = "app";
 
 static air_history_t *s_hist;
 static SemaphoreHandle_t s_lock;
-static air_sample_t s_sample;      // protegida por s_lock
+static air_sample_t s_sample; // protegida por s_lock
 static int64_t s_last_read_us;
 static bool s_sensor_ok;
-static bool s_had_reading;   // ha llegado alguna lectura desde el arranque
+static bool s_had_reading; // ha llegado alguna lectura desde el arranque
 // Definida mas abajo, junto a la recalibracion; la usa fan_clean_check.
 static esp_err_t fan_clean_run(void);
+
 // Lo escribe la tarea del sensor y lo lee el temporizador de la UI. LVGL no
 // es seguro entre tareas: tocar sus objetos desde la tarea del sensor era
 // pedir problemas, y ademas cambiar el brillo desde alli compite con el
@@ -104,21 +105,19 @@ static volatile bool s_on_battery;
 // timegm() no esta declarada en la newlib de ESP-IDF sin _GNU_SOURCE, y
 // mktime() interpretaria la hora como local. El algoritmo de dias desde la
 // era civil (Howard Hinnant) es corto y no depende de la libc.
-static time_t tm_to_utc(const struct tm *t)
-{
+static time_t tm_to_utc(const struct tm *t) {
     int y = t->tm_year + 1900;
-    const unsigned m = (unsigned)t->tm_mon + 1;
+    const unsigned m = (unsigned) t->tm_mon + 1;
     y -= m <= 2;
     const int era = (y >= 0 ? y : y - 399) / 400;
-    const unsigned yoe = (unsigned)(y - era * 400);
-    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + (unsigned)t->tm_mday - 1;
+    const unsigned yoe = (unsigned) (y - era * 400);
+    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + (unsigned) t->tm_mday - 1;
     const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    const int64_t days = (int64_t)era * 146097 + (int64_t)doe - 719468;
+    const int64_t days = (int64_t) era * 146097 + (int64_t) doe - 719468;
     return (time_t)(days * 86400 + t->tm_hour * 3600 + t->tm_min * 60 + t->tm_sec);
 }
 
-static void clock_from_rtc(void)
-{
+static void clock_from_rtc(void) {
     struct tm tm_utc;
     esp_err_t err = rtc_pcf85063_get(&tm_utc);
     if (err == ESP_ERR_INVALID_STATE) {
@@ -130,7 +129,8 @@ static void clock_from_rtc(void)
         return;
     }
     const time_t t = tm_to_utc(&tm_utc);
-    if (t < 1700000000) { // anterior a nov-2023: basura
+    if (t < 1700000000) {
+        // anterior a nov-2023: basura
         ESP_LOGW(TAG, "hora del RTC no creible, espero a NTP");
         return;
     }
@@ -139,8 +139,7 @@ static void clock_from_rtc(void)
     ESP_LOGI(TAG, "hora tomada del RTC: %s", asctime(&tm_utc));
 }
 
-static void clock_to_rtc(void)
-{
+static void clock_to_rtc(void) {
     const time_t now = time(NULL);
     struct tm tm_utc;
     gmtime_r(&now, &tm_utc);
@@ -151,8 +150,7 @@ static void clock_to_rtc(void)
 // El indice VOC no es una medida absoluta: el sensor aprende el ambiente
 // durante horas. Sin esto, cada reinicio tira ese aprendizaje y los indices
 // no significan nada hasta pasado un buen rato.
-static void voc_state_restore(void)
-{
+static void voc_state_restore(void) {
     uint8_t st[SEN66_VOC_STATE_LEN];
     if (settings_load_voc_state(st, sizeof(st)) != ESP_OK) {
         ESP_LOGI(TAG, "sin estado VOC guardado: el sensor aprendera de cero");
@@ -164,8 +162,7 @@ static void voc_state_restore(void)
     }
 }
 
-static void voc_state_save(void)
-{
+static void voc_state_save(void) {
     uint8_t st[SEN66_VOC_STATE_LEN];
     if (sen66_get_voc_state(st) != ESP_OK) return;
     const int64_t t0 = esp_timer_get_time();
@@ -177,8 +174,7 @@ static void voc_state_save(void)
     }
 }
 
-static void sensor_configure(void)
-{
+static void sensor_configure(void) {
     const settings_t *cfg = settings_get();
     char serial[36] = "?";
     uint8_t maj = 0, min = 0;
@@ -199,8 +195,7 @@ static void sensor_configure(void)
 
 // Limpieza semanal del ventilador (10 s a maxima velocidad). Necesita hora
 // real, asi que no hace nada hasta que el RTC o el NTP la den por buena.
-static void fan_clean_check(void)
-{
+static void fan_clean_check(void) {
     const time_t ahora = time(NULL);
     if (ahora < 1700000000) return; // sin hora fiable todavia
 
@@ -208,15 +203,15 @@ static void fan_clean_check(void)
     if (cfg->last_fan_clean == 0) {
         // Primer arranque con esta funcion: no limpiamos de golpe, solo
         // anotamos la fecha para empezar a contar.
-        cfg->last_fan_clean = (uint32_t)ahora;
+        cfg->last_fan_clean = (uint32_t) ahora;
         settings_save();
         return;
     }
-    if ((uint32_t)ahora - cfg->last_fan_clean < FAN_CLEAN_PERIOD_S) return;
+    if ((uint32_t) ahora - cfg->last_fan_clean < FAN_CLEAN_PERIOD_S) return;
 
     ESP_LOGI(TAG, "limpieza semanal del ventilador");
     if (fan_clean_run() == ESP_OK) {
-        cfg->last_fan_clean = (uint32_t)ahora;
+        cfg->last_fan_clean = (uint32_t) ahora;
         settings_save();
     }
 }
@@ -224,8 +219,7 @@ static void fan_clean_check(void)
 // Aviso sonoro del CO2, con histeresis: dispara al pasar el umbral y no se
 // rearma hasta bajar del de despeje. Sin eso, un valor rondando el limite
 // pitaria cada pocos segundos y acabarias desenchufando el altavoz.
-static void alarm_check(float co2)
-{
+static void alarm_check(float co2) {
     static bool disparada;
     const settings_t *cfg = settings_get();
     if (!cfg->alarm_enabled || !sound_available() || isnan(co2)) return;
@@ -245,20 +239,18 @@ static void alarm_check(float co2)
 // El panel web solo la pide; la ejecuta sensor_task. El comando exige la
 // medicion PARADA, y hacer el stop/start desde el hilo del servidor se
 // pisaria con la lectura de cada segundo.
-static volatile uint16_t s_recal_ppm;   // 0 = no hay peticion pendiente
-static char s_recal_msg[96];            // protegido por s_lock
+static volatile uint16_t s_recal_ppm; // 0 = no hay peticion pendiente
+static char s_recal_msg[96]; // protegido por s_lock
 
-static void recal_set_msg(const char *m)
-{
+static void recal_set_msg(const char *m) {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     strlcpy(s_recal_msg, m, sizeof(s_recal_msg));
     xSemaphoreGive(s_lock);
 }
 
-static volatile bool s_fanclean_req;   // limpieza manual pendiente
+static volatile bool s_fanclean_req; // limpieza manual pendiente
 
-static bool recal_request(uint16_t ppm)
-{
+static bool recal_request(uint16_t ppm) {
     if (ppm < 400 || ppm > 2000) return false;
     if (!s_sensor_ok || s_recal_ppm != 0 || s_fanclean_req) return false;
     recal_set_msg("recalibrando...");
@@ -266,8 +258,7 @@ static bool recal_request(uint16_t ppm)
     return true;
 }
 
-static void recal_status(char *out, size_t len)
-{
+static void recal_status(char *out, size_t len) {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     strlcpy(out, s_recal_msg, len);
     xSemaphoreGive(s_lock);
@@ -281,18 +272,16 @@ static void recal_status(char *out, size_t len)
 //
 // OJO: parado no se mide NADA. Es un diagnostico, no un modo de ahorro; esa
 // decision ya se tomo y esta razonada en el comentario de app_main.
-static volatile int s_fan_request;  // 0 = nada, 1 = arrancar, -1 = parar
+static volatile int s_fan_request; // 0 = nada, 1 = arrancar, -1 = parar
 
-static bool fan_request(bool on)
-{
+static bool fan_request(bool on) {
     if (!s_sensor_ok) return false;
     s_fan_request = on ? 1 : -1;
     return true;
 }
 
 // Solo desde sensor_task.
-static void recal_run(uint16_t ppm)
-{
+static void recal_run(uint16_t ppm) {
     char msg[96];
 
     // Parar tira el aprendizaje del VOC, asi que se guarda antes y se devuelve
@@ -312,7 +301,7 @@ static void recal_run(uint16_t ppm)
 
     if (err == ESP_OK && bruto != 0xFFFF) {
         // La correccion viene con un desplazamiento de 0x8000, en ppm.
-        const int corr = (int)bruto - 0x8000;
+        const int corr = (int) bruto - 0x8000;
         snprintf(msg, sizeof(msg), "recalibrado a %u ppm (correccion %+d ppm)", ppm, corr);
         ESP_LOGI(TAG, "%s", msg);
     } else {
@@ -326,7 +315,7 @@ static void recal_run(uint16_t ppm)
     if (sen66_start() != ESP_OK) {
         strlcat(msg, " y el sensor no rearranca", sizeof(msg));
         ESP_LOGE(TAG, "el sensor no rearranca tras recalibrar");
-        s_sensor_ok = false;  // que lo recoja la deteccion de sensor muerto
+        s_sensor_ok = false; // que lo recoja la deteccion de sensor muerto
     }
     recal_set_msg(msg);
 }
@@ -339,8 +328,7 @@ static void recal_run(uint16_t ppm)
 // ventilador girase. Ahora: parar, limpiar, esperar los 10 s que pide el
 // datasheet, rearrancar. El estado VOC se guarda y se devuelve, como en la
 // recalibracion.
-static esp_err_t fan_clean_run(void)
-{
+static esp_err_t fan_clean_run(void) {
     uint8_t voc[SEN66_VOC_STATE_LEN];
     const bool have_voc = (sen66_get_voc_state(voc) == ESP_OK);
 
@@ -357,13 +345,12 @@ static esp_err_t fan_clean_run(void)
     if (have_voc) sen66_set_voc_state(voc);
     if (sen66_start() != ESP_OK) {
         ESP_LOGE(TAG, "el sensor no rearranca tras la limpieza");
-        s_sensor_ok = false;  // que lo recoja la deteccion de sensor muerto
+        s_sensor_ok = false; // que lo recoja la deteccion de sensor muerto
     }
     return err;
 }
 
-static bool fanclean_request(void)
-{
+static bool fanclean_request(void) {
     if (!s_sensor_ok || s_recal_ppm != 0 || s_fanclean_req) return false;
     s_fanclean_req = true;
     return true;
@@ -371,27 +358,28 @@ static bool fanclean_request(void)
 
 // Reinicia el bus y el sensor. Un tropiezo del I2C dejaba el aparato mudo
 // hasta el siguiente reinicio a mano.
-static void sensor_recover(void)
-{
+static void sensor_recover(void) {
     ESP_LOGW(TAG, "el sensor lleva %d s sin responder: reiniciando el bus", SENSOR_DEAD_S);
     sen66_deinit();
     vTaskDelay(pdMS_TO_TICKS(200));
     if (sen66_init(false) != ESP_OK) return;
     sensor_configure();
     voc_state_restore();
-    if (sen66_start() != ESP_OK) { sen66_deinit(); return; }
+    if (sen66_start() != ESP_OK) {
+        sen66_deinit();
+        return;
+    }
     s_sensor_ok = true;
     ESP_LOGI(TAG, "sensor recuperado");
 }
 
-static void sensor_task(void *arg)
-{
-    (void)arg;
+static void sensor_task(void *arg) {
+    (void) arg;
     int64_t next_mqtt_us = 0;
     int64_t next_retry_us = 0;
     int64_t next_batt_us = 0;
     int64_t next_pmu_us = 0;
-    int64_t next_voc_us = esp_timer_get_time() + (int64_t)VOC_SAVE_PERIOD_S * 1000000;
+    int64_t next_voc_us = esp_timer_get_time() + (int64_t) VOC_SAVE_PERIOD_S * 1000000;
     int64_t alive_since_us = esp_timer_get_time();
 
     bool on_battery = false;
@@ -405,7 +393,7 @@ static void sensor_task(void *arg)
         // pantalla: el aparato no se enteraba hasta cinco minutos despues.
         // pmu_read() ya cachea ~2 s, asi que preguntar a ese ritmo es gratis.
         if (pmu_available() && now >= next_pmu_us) {
-            next_pmu_us = now + (int64_t)PMU_POLL_PERIOD_S * 1000000;
+            next_pmu_us = now + (int64_t) PMU_POLL_PERIOD_S * 1000000;
             pmu_status_t b;
             if (pmu_read(&b) == ESP_OK) {
                 const bool sin_usb = b.present && !b.vbus;
@@ -416,7 +404,7 @@ static void sensor_task(void *arg)
                     s_on_battery = on_battery; // la UI lo recoge en su tick
                 }
                 if (b.present && now >= next_batt_us) {
-                    next_batt_us = now + (int64_t)BATT_LOG_PERIOD_S * 1000000;
+                    next_batt_us = now + (int64_t) BATT_LOG_PERIOD_S * 1000000;
                     ESP_LOGI(TAG, "bateria %d%% (%u mV)%s", b.percent, b.millivolts,
                              b.charging ? " cargando" : b.vbus ? " con USB" : " EN BATERIA");
                 }
@@ -435,7 +423,7 @@ static void sensor_task(void *arg)
             const time_t t = time(NULL);
             if (e == ESP_OK && t > 1700000000) {
                 // Reinicia la cuenta semanal: acabamos de limpiar.
-                settings_get()->last_fan_clean = (uint32_t)t;
+                settings_get()->last_fan_clean = (uint32_t) t;
                 settings_save();
             }
         }
@@ -482,17 +470,17 @@ static void sensor_task(void *arg)
         // Referencia para la frescura: la ultima lectura buena o, si aun no ha
         // habido ninguna, el arranque de la tarea.
         const int64_t ref = s_last_read_us ? s_last_read_us : alive_since_us;
-        const bool vivo = s_sensor_ok && (now - ref) < (int64_t)SENSOR_DEAD_S * 1000000;
+        const bool vivo = s_sensor_ok && (now - ref) < (int64_t) SENSOR_DEAD_S * 1000000;
 
         ha_mqtt_set_available(vivo);
         if (!vivo && now >= next_retry_us) {
-            next_retry_us = now + (int64_t)SENSOR_RETRY_S * 1000000;
+            next_retry_us = now + (int64_t) SENSOR_RETRY_S * 1000000;
             sensor_recover();
             alive_since_us = esp_timer_get_time();
         }
 
         if (vivo && now >= next_voc_us) {
-            next_voc_us = now + (int64_t)VOC_SAVE_PERIOD_S * 1000000;
+            next_voc_us = now + (int64_t) VOC_SAVE_PERIOD_S * 1000000;
             voc_state_save();
             fan_clean_check(); // aprovechamos el mismo despertar horario
         }
@@ -513,8 +501,7 @@ static void sensor_task(void *arg)
 }
 
 // ---------------------------------------------------------------------- UI
-static void get_sample_for_web(air_sample_t *out)
-{
+static void get_sample_for_web(air_sample_t *out) {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     *out = s_sample;
     xSemaphoreGive(s_lock);
@@ -523,10 +510,10 @@ static void get_sample_for_web(air_sample_t *out)
     }
 }
 
-static void status_message(char *buf, size_t len)
-{
+static void status_message(char *buf, size_t len) {
     const uint32_t age = s_last_read_us
-        ? (uint32_t)((esp_timer_get_time() - s_last_read_us) / 1000000) : UINT32_MAX;
+                             ? (uint32_t)((esp_timer_get_time() - s_last_read_us) / 1000000)
+                             : UINT32_MAX;
 
     if (!s_sensor_ok) {
         snprintf(buf, len, "%s", T(STR_NO_SENSOR));
@@ -546,9 +533,8 @@ static void status_message(char *buf, size_t len)
 // Un solo temporizador a 1 Hz para todo lo periodico de la UI: refrescar
 // valores, rotar pagina y atenuar. Lo llama el port de LVGL, asi que ya
 // estamos dentro del contexto correcto.
-static void ui_timer_cb(lv_timer_t *t)
-{
-    (void)t;
+static void ui_timer_cb(lv_timer_t *t) {
+    (void) t;
     air_sample_t snap;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     snap = s_sample;
@@ -580,8 +566,7 @@ static void ui_timer_cb(lv_timer_t *t)
     ui_tick_1s();
 }
 
-void app_main(void)
-{
+void app_main(void) {
     ESP_LOGI(TAG, "%s v%s", APP_NAME, APP_VERSION);
 
     ESP_ERROR_CHECK(settings_load());
@@ -662,6 +647,6 @@ void app_main(void)
     xTaskCreatePinnedToCore(sensor_task, "sen66", 4096, NULL, 5, NULL, 1);
 
     ESP_LOGI(TAG, "arranque completo (heap interno libre: %u KB, PSRAM: %u KB)",
-             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
-             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+             (unsigned) (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned) (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 }

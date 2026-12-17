@@ -29,8 +29,7 @@ static volatile float s_peak = NAN;
 static const char *s_status = "sin arrancar";
 static volatile uint32_t s_reads, s_fails;
 
-static esp_err_t reg_write(uint8_t reg, uint8_t val)
-{
+static esp_err_t reg_write(uint8_t reg, uint8_t val) {
     const uint8_t buf[2] = {reg, val};
     return i2c_master_transmit(s_dev, buf, sizeof(buf), 100);
 }
@@ -41,8 +40,7 @@ static esp_err_t reg_write(uint8_t reg, uint8_t val)
 //
 // Los coeficientes de reloj son los de su tabla para MCLK 4,096 MHz con
 // LRCK 16 kHz, que es justo lo que sale de sound.c (16 kHz x 256).
-static esp_err_t codec_init(void)
-{
+static esp_err_t codec_init(void) {
     // Reset.
     ESP_RETURN_ON_ERROR(reg_write(0x00, 0xFF), TAG, "reset");
     ESP_RETURN_ON_ERROR(reg_write(0x00, 0x32), TAG, "reset2");
@@ -89,13 +87,12 @@ static esp_err_t codec_init(void)
     return ESP_OK;
 }
 
-static void mic_task(void *arg)
-{
-    (void)arg;
+static void mic_task(void *arg) {
+    (void) arg;
     static int16_t buf[TRAMAS_LEIDAS * 2]; // estatico: no cabe en la pila
 
     const int por_ventana = SAMPLE_RATE * VENTANA_MS / 1000;
-    int64_t suma = 0;      // suma de cuadrados
+    int64_t suma = 0; // suma de cuadrados
     int n = 0;
     int32_t pico = 0;
 
@@ -111,21 +108,22 @@ static void mic_task(void *arg)
             // Solo la ranura izquierda: la derecha es la referencia de
             // reproduccion, no un microfono.
             const int32_t m = buf[i * 2];
-            suma += (int64_t)m * m;
+            suma += (int64_t) m * m;
             const int32_t abs_m = m < 0 ? -m : m;
             if (abs_m > pico) pico = abs_m;
             if (++n >= por_ventana) {
-                const double rms = sqrt((double)suma / n);
-                s_level = (rms > 0.5) ? 20.0f * log10f((float)rms / 32768.0f) : -96.0f;
-                s_peak = (pico > 0) ? 20.0f * log10f((float)pico / 32768.0f) : -96.0f;
-                suma = 0; n = 0; pico = 0;
+                const double rms = sqrt((double) suma / n);
+                s_level = (rms > 0.5) ? 20.0f * log10f((float) rms / 32768.0f) : -96.0f;
+                s_peak = (pico > 0) ? 20.0f * log10f((float) pico / 32768.0f) : -96.0f;
+                suma = 0;
+                n = 0;
+                pico = 0;
             }
         }
     }
 }
 
-esp_err_t mic_init(i2c_master_bus_handle_t bus)
-{
+esp_err_t mic_init(i2c_master_bus_handle_t bus) {
     s_rx = sound_i2s_rx();
     if (!s_rx) {
         s_status = "sin canal I2S de recepcion";
@@ -153,10 +151,16 @@ esp_err_t mic_init(i2c_master_bus_handle_t bus)
     // en marcha MCLK, BCLK y WS, y el ES7210 engancha sus divisores y la DLL
     // con el reloj presente: configurado a oscuras se queda mudo.
     esp_err_t e = i2s_channel_enable(s_rx);
-    if (e != ESP_OK) { s_status = "no se pudo habilitar la recepcion I2S"; return e; }
+    if (e != ESP_OK) {
+        s_status = "no se pudo habilitar la recepcion I2S";
+        return e;
+    }
     vTaskDelay(pdMS_TO_TICKS(20));
     e = codec_init();
-    if (e != ESP_OK) { s_status = "fallo configurando el ES7210"; return e; }
+    if (e != ESP_OK) {
+        s_status = "fallo configurando el ES7210";
+        return e;
+    }
 
     // En el nucleo 0 con la red y el audio: el 1 lleva pantalla y sensor.
     xTaskCreatePinnedToCore(mic_task, "mic", 3072, NULL, 4, NULL, 0);
@@ -171,11 +175,10 @@ bool mic_available(void) { return s_ready; }
 float mic_level_dbfs(void) { return s_level; }
 float mic_peak_dbfs(void) { return s_peak; }
 
-const char *mic_status(void)
-{
+const char *mic_status(void) {
     static char buf[64];
     if (!s_ready) return s_status;
     snprintf(buf, sizeof(buf), "ok (%u lecturas, %u fallos)",
-             (unsigned)s_reads, (unsigned)s_fails);
+             (unsigned) s_reads, (unsigned) s_fails);
     return buf;
 }

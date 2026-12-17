@@ -29,8 +29,8 @@ que del español, sobre todo hacia el alemán, que es buena parte de su público
 
 ## Descripción (español)
 
-Un medidor de calidad del aire para tener encima de la mesa. Lleva un
-**Sensirion SEN66**, que mide nueve cosas a la vez, y una pantalla redonda
+Un medidor de calidad del aire para tener encima de la mesa. Lleva un **Sensirion SEN66**, que mide nueve cosas a la
+vez, y una pantalla redonda
 AMOLED donde se leen sin acercarse.
 
 Habla con **Home Assistant** y con **HomeKit**, pero no depende de ninguno de
@@ -58,7 +58,6 @@ tu casa: ni nube, ni cuenta, ni telemetría.
   1000 mAh, con perfil de ahorro que se activa solo al desenchufar.
 - La pantalla habla **español, inglés y alemán**.
 - Se actualiza **por WiFi** desde su propio panel web.
-
 
 **Lo que hace falta para la parte domótica:** el monitor **funciona solo**, sin
 red ni cuenta ni nube. Para llevarlo a Home Assistant o a HomeKit sí hace falta
@@ -119,13 +118,13 @@ En español, `calidad del aire, sensor de aire, domotica`.
 
 ## Piezas necesarias
 
-| Pieza | Notas |
-|---|---|
-| Waveshare ESP32-S3-Touch-AMOLED-1.75 | SKU 31261. La pantalla ya viene montada |
-| Sensirion SEN66 | Trae su cable de 6 hilos, solo se usan 4 |
-| 4 cables Dupont hembra-hembra | Para el conector de expansión |
-| Cable USB-C **de datos** | Los de solo carga no valen |
-| `[tornillos]` | Rellenar según la carcasa |
+| Pieza                                | Notas                                    |
+|--------------------------------------|------------------------------------------|
+| Waveshare ESP32-S3-Touch-AMOLED-1.75 | SKU 31261. La pantalla ya viene montada  |
+| Sensirion SEN66                      | Trae su cable de 6 hilos, solo se usan 4 |
+| 4 cables Dupont hembra-hembra        | Para el conector de expansión            |
+| Cable USB-C **de datos**             | Los de solo carga no valen               |
+| `[tornillos]`                        | Rellenar según la carcasa                |
 
 Opcional: batería LiPo 1S con conector MX1.25 y un altavoz pequeño para el
 aviso sonoro.
@@ -154,12 +153,12 @@ recomendarse:
 2. **Conecta el sensor a la placa** por el conector de expansión, siguiendo la
    etiqueta serigrafiada y no el número de pin:
 
-   | Cable del SEN66 | Va a |
-   |---|---|
-   | rojo (VDD) | **3V3** |
-   | negro (GND) | **GND** |
-   | verde (SDA) | **IO17** |
-   | amarillo (SCL) | **IO18** |
+   | Cable del SEN66 | Va a     |
+   |-----------------|----------|
+   | rojo (VDD)      | **3V3**  |
+   | negro (GND)     | **GND**  |
+   | verde (SDA)     | **IO17** |
+   | amarillo (SCL)  | **IO18** |
 
    Los cables azul y violeta no se conectan.
 
@@ -229,12 +228,12 @@ house — no cloud, no account, no telemetry.
 
 ### What it measures
 
-| | |
-|---|---|
-| **CO₂** | ppm — the number that tells you to open a window |
-| **Particulates** | PM1.0, PM2.5, PM4.0, PM10 in µg/m³ |
-| **VOC / NOx** | Sensirion indices for volatile compounds and nitrogen oxides |
-| **Climate** | temperature and relative humidity |
+|                  |                                                              |
+|------------------|--------------------------------------------------------------|
+| **CO₂**          | ppm — the number that tells you to open a window             |
+| **Particulates** | PM1.0, PM2.5, PM4.0, PM10 in µg/m³                           |
+| **VOC / NOx**    | Sensirion indices for volatile compounds and nitrogen oxides |
+| **Climate**      | temperature and relative humidity                            |
 
 ### What it does
 
@@ -286,20 +285,20 @@ WebSerial.
 
 ## Bill of materials
 
-| Qty | Part | Notes | Where |
-|---|---|---|---|
-| 1 | Waveshare ESP32-S3-Touch-AMOLED-1.75 | SKU 31261. Round 466×466 AMOLED, touch, display included. The `-B` and `-G` variants also fit | [waveshare.com](https://www.waveshare.com/esp32-s3-touch-amoled-1.75.htm) |
-| 1 | Sensirion SEN66 | `SEN66-SIN-T`. Ships with its 6-wire JST GH cable; only 4 wires are used | [Mouser](https://www.mouser.com/ProductDetail/Sensirion/SEN66-SIN-T) · [DigiKey](https://www.digikey.com/en/products/detail/sensirion-ag/SEN66-SIN-T/25700945) |
-| 4 | Dupont jumper wires, female–female | To the board's 8-pin header | any electronics shop |
-| 3 | **M2 × 6 mm screws** | Fasten the board to the bezel ring | any hardware shop |
-| 1 | USB-C cable, **data** | Charge-only cables will not work — this is the single most common problem | — |
+| Qty | Part                                 | Notes                                                                                         | Where                                                                                                                                                          |
+|-----|--------------------------------------|-----------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 1   | Waveshare ESP32-S3-Touch-AMOLED-1.75 | SKU 31261. Round 466×466 AMOLED, touch, display included. The `-B` and `-G` variants also fit | [waveshare.com](https://www.waveshare.com/esp32-s3-touch-amoled-1.75.htm)                                                                                      |
+| 1   | Sensirion SEN66                      | `SEN66-SIN-T`. Ships with its 6-wire JST GH cable; only 4 wires are used                      | [Mouser](https://www.mouser.com/ProductDetail/Sensirion/SEN66-SIN-T) · [DigiKey](https://www.digikey.com/en/products/detail/sensirion-ag/SEN66-SIN-T/25700945) |
+| 4   | Dupont jumper wires, female–female   | To the board's 8-pin header                                                                   | any electronics shop                                                                                                                                           |
+| 3   | **M2 × 6 mm screws**                 | Fasten the board to the bezel ring                                                            | any hardware shop                                                                                                                                              |
+| 1   | USB-C cable, **data**                | Charge-only cables will not work — this is the single most common problem                     | —                                                                                                                                                              |
 
 **Optional**
 
-| Qty | Part | Notes |
-|---|---|---|
-| 1 | 1S LiPo battery, MX1.25 connector | ~1000 mAh gives about 6 hours. Fits the board's battery header |
-| 1 | Small 8 Ω speaker, MX1.25 | For the CO₂ alert. The board has the connector and amplifier already |
+| Qty | Part                              | Notes                                                                |
+|-----|-----------------------------------|----------------------------------------------------------------------|
+| 1   | 1S LiPo battery, MX1.25 connector | ~1000 mAh gives about 6 hours. Fits the board's battery header       |
+| 1   | Small 8 Ω speaker, MX1.25         | For the CO₂ alert. The board has the connector and amplifier already |
 
 > Prices and stock vary by country; the distributor links are a starting
 > point, not a recommendation.
@@ -317,11 +316,11 @@ order is *not* the 1..8 order the official pinout document uses. Reading the
 
 `IO18 · IO17 · IO16 · RXD · TXD · 3V3 · GND · VBUS`
 
-| SEN66 wire | Goes to |
-|---|---|
-| red (VDD) | **3V3** |
-| black (GND) | **GND** |
-| green (SDA) | **IO17** |
+| SEN66 wire   | Goes to  |
+|--------------|----------|
+| red (VDD)    | **3V3**  |
+| black (GND)  | **GND**  |
+| green (SDA)  | **IO17** |
 | yellow (SCL) | **IO18** |
 
 Blue and violet stay unconnected — inside the sensor they are tied to GND and
@@ -349,8 +348,8 @@ Then screw the board to the bezel ring with the three M2 x 6 mm screws.
 ## First run
 
 1. Install the firmware from your browser (link above).
-2. With no network configured the device opens an open access point named
-   **`SEN66-XXXXXX`**. Connect to it and open **http://192.168.4.1**.
+2. With no network configured the device opens an open access point named **`SEN66-XXXXXX`**. Connect to it and open
+   **http://192.168.4.1**.
 3. Enter your WiFi and — only if you want the smart-home part — your MQTT
    broker. It reboots and connects. From then on its web panel lives at
    whatever IP the screen shows, and it updates itself over WiFi from there.
@@ -363,11 +362,11 @@ Then screw the board to the bezel ring with the three M2 x 6 mm screws.
 All of these run on the **same Waveshare ESP32-S3-Touch-AMOLED-1.75**, so if
 you already have one you can just reflash it and print a different case.
 
-| Model | What it does |
-|---|---|
-| [**Capsule Radar**](https://makerworld.com/en/models/2907695-capsule-radar-live-flight-radar-desk-gadget) | Live ADS-B **aircraft** radar on your desk |
-| [**Capsule Radar — Marine**](https://makerworld.com/en/models/2972002-capsule-radar-marine-live-ais-ship-radar) | Live AIS **ship** radar |
-| [**TamaPoke**](https://makerworld.com/en/models/2937822-tamapoke-a-pokemon-pokeball-tamagotchi) | A Poké Ball **Tamagotchi** virtual pet |
+| Model                                                                                                           | What it does                               |
+|-----------------------------------------------------------------------------------------------------------------|--------------------------------------------|
+| [**Capsule Radar**](https://makerworld.com/en/models/2907695-capsule-radar-live-flight-radar-desk-gadget)       | Live ADS-B **aircraft** radar on your desk |
+| [**Capsule Radar — Marine**](https://makerworld.com/en/models/2972002-capsule-radar-marine-live-ais-ship-radar) | Live AIS **ship** radar                    |
+| [**TamaPoke**](https://makerworld.com/en/models/2937822-tamapoke-a-pokemon-pokeball-tamagotchi)                 | A Poké Ball **Tamagotchi** virtual pet     |
 
 ---
 

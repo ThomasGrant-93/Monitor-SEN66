@@ -10,7 +10,7 @@ typedef enum {
     NET_IDLE = 0,
     NET_CONNECTING,
     NET_CONNECTED,
-    NET_PORTAL,   // punto de acceso propio, esperando que configuren la red
+    NET_PORTAL, // punto de acceso propio, esperando que configuren la red
 } net_state_t;
 
 // Levanta netif, el bucle de eventos y el driver WiFi. Debe llamarse una vez
@@ -22,10 +22,11 @@ esp_err_t net_init(void);
 esp_err_t net_start(void);
 
 net_state_t net_state(void);
-const char *net_ip(void);       // "192.168.1.42" o "" si no hay
-int net_rssi(void);             // dBm, 0 si no aplica
-const char *net_device_id(void);// "sen66-a1b2c3", estable por MAC
-const char *net_ap_ssid(void);  // SSID del portal
+
+const char *net_ip(void); // "192.168.1.42" o "" si no hay
+int net_rssi(void); // dBm, 0 si no aplica
+const char *net_device_id(void); // "sen66-a1b2c3", estable por MAC
+const char *net_ap_ssid(void); // SSID del portal
 
 // Ahorro de energia de la radio. Con batería compensa: el modem duerme entre
 // balizas. Enchufado lo dejamos apagado, que con DTIM el ping y MQTT se

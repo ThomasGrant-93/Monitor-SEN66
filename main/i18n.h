@@ -10,29 +10,31 @@
 
 #include "air.h"
 
-typedef enum { LANG_ES = 0, LANG_EN, LANG_DE, LANG_COUNT } lang_t;
+typedef enum { LANG_ES = 0, LANG_EN, LANG_DE, LANG_RU, LANG_COUNT } lang_t;
 
 typedef enum {
-    STR_PAGE_GASES,        // "Gases"
-    STR_PAGE_CLIMATE,      // "Clima"
-    STR_PAGE_NOISE,        // "Ruido"
-    STR_ALL_OK,            // "todo en orden"
-    STR_DRIVEN_BY,         // "manda el %s"  (lleva un %s)
-    STR_WAITING,           // "esperando datos"
-    STR_GAS_HINT,          // "100 = ambiente habitual"
-    STR_NO_SENSOR,         // "sin sensor - revisa el I2C"
-    STR_WARMING,           // "sensor calentando"
-    STR_NOT_RESPONDING,    // "sensor no responde"
-    STR_SETUP_AT,          // "configura en %s"  (lleva un %s)
-    STR_NO_WIFI,           // "sin wifi"
-    STR_LBL_TEMP,          // rotulo corto de temperatura
-    STR_LBL_HUM,           // rotulo corto de humedad
+    STR_PAGE_GASES, // "Gases"
+    STR_PAGE_CLIMATE, // "Clima"
+    STR_PAGE_NOISE, // "Ruido"
+    STR_ALL_OK, // "todo en orden"
+    STR_DRIVEN_BY, // "manda el %s"  (lleva un %s)
+    STR_WAITING, // "esperando datos"
+    STR_GAS_HINT, // "100 = ambiente habitual"
+    STR_NO_SENSOR, // "sin sensor - revisa el I2C"
+    STR_WARMING, // "sensor calentando"
+    STR_NOT_RESPONDING, // "sensor no responde"
+    STR_SETUP_AT, // "configura en %s"  (lleva un %s)
+    STR_NO_WIFI, // "sin wifi"
+    STR_LBL_TEMP, // rotulo corto de temperatura
+    STR_LBL_HUM, // rotulo corto de humedad
     STR_COUNT,
 } str_id_t;
 
 void i18n_set_lang(lang_t lang);
+
 lang_t i18n_get_lang(void);
-const char *i18n_lang_code(lang_t lang);   // "es", "en", "de"
+
+const char *i18n_lang_code(lang_t lang); // "es", "en", "de"
 lang_t i18n_lang_from_code(const char *code);
 
 // Texto en el idioma activo.

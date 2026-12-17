@@ -1,8 +1,7 @@
 # Sobre estas fuentes
 
 Los ficheros `font_de_*.c` se generaron con
-[lv_font_conv](https://github.com/lvgl/lv_font_conv) a partir de
-**Montserrat-Medium.ttf**, que viene dentro de LVGL
+[lv_font_conv](https://github.com/lvgl/lv_font_conv) a partir de **Montserrat-Medium.ttf**, que viene dentro de LVGL
 (`scripts/built_in_font/`).
 
 **Montserrat** es de Julieta Ulanovsky y colaboradores, y está publicada bajo

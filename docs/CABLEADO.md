@@ -27,14 +27,14 @@ el SEN5x) y habla I2C directamente.
 
 ## Tabla
 
-| Pin SEN66 | Color del cable | → | Etiqueta en la placa |
-|---|---|---|---|
-| 1 VDD | rojo | → | **3V3** |
-| 2 GND | negro | → | **GND** |
-| 3 SDA | verde | → | **IO17** |
-| 4 SCL | amarillo | → | **IO18** |
-| 5 NC | azul | | *sin conectar* (unido por dentro a GND) |
-| 6 NC | violeta | | *sin conectar* (unido por dentro a VDD) |
+| Pin SEN66 | Color del cable | → | Etiqueta en la placa                    |
+|-----------|-----------------|---|-----------------------------------------|
+| 1 VDD     | rojo            | → | **3V3**                                 |
+| 2 GND     | negro           | → | **GND**                                 |
+| 3 SDA     | verde           | → | **IO17**                                |
+| 4 SCL     | amarillo        | → | **IO18**                                |
+| 5 NC      | azul            |   | *sin conectar* (unido por dentro a GND) |
+| 6 NC      | violeta         |   | *sin conectar* (unido por dentro a VDD) |
 
 **Como orientar el conector del sensor**: con el cable saliendo hacia arriba,
 el pin 1 es el extremo del **cable rojo**, y el orden es rojo, negro, verde,
@@ -50,8 +50,7 @@ la `HARDWARE_REFERENCE.md` oficial. Manda lo que esta impreso en el cobre.
 
 - **A 3V3, nunca a VBUS.** El SEN66 quiere **3,3 V ±5 %** — margen estrecho.
   El VBUS (5 V del USB) es el pin del **extremo derecho**, pegado al GND y a
-  dos posiciones del 3V3: es el error facil de cometer. Los GPIO de la placa
-  **no toleran 5 V**.
+  dos posiciones del 3V3: es el error facil de cometer. Los GPIO de la placa **no toleran 5 V**.
 - **Corriente: picos de hasta 350 mA.** Es el aviso de Sensirion en su propio
   driver, y la documentacion de Waveshare no especifica cuanta corriente
   puede dar el 3V3 del header. En la practica el buck de 3,3 V del AXP2101
@@ -73,8 +72,7 @@ la `HARDWARE_REFERENCE.md` oficial. Manda lo que esta impreso en el cobre.
 
 ## Comprobacion al arrancar
 
-Si algo no esta donde toca, el firmware lo dice por consola
-(`idf.py monitor`):
+Si algo no esta donde toca, el firmware lo dice por consola (`idf.py monitor`):
 
 ```
 I (1500) sen66: producto: 'SEN66'

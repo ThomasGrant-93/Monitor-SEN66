@@ -15,13 +15,13 @@
 #define UI_PAGE_COUNT 6
 
 typedef struct {
-    uint16_t page_dwell_s;     // SIN USO: la rotacion automatica se quito,
-                               // las paginas se pasan a dedo. El campo sigue en
-                               // settings_t porque quitarlo de en medio romperia
-                               // la compatibilidad del blob de NVS.
-    uint8_t pages_mask;        // bit i = pagina i visible
-    uint16_t chart_span_min;   // ventana de las graficas
-    uint8_t brightness;        // 1..255
+    uint16_t page_dwell_s; // SIN USO: la rotacion automatica se quito,
+    // las paginas se pasan a dedo. El campo sigue en
+    // settings_t porque quitarlo de en medio romperia
+    // la compatibilidad del blob de NVS.
+    uint8_t pages_mask; // bit i = pagina i visible
+    uint16_t chart_span_min; // ventana de las graficas
+    uint8_t brightness; // 1..255
     uint8_t night_brightness;
     uint16_t screen_timeout_s; // 0 = nunca atenuar
 } ui_config_t;

@@ -11,7 +11,9 @@
 #include "air.h"
 
 void ha_mqtt_start(void);
+
 void ha_mqtt_stop(void);
+
 bool ha_mqtt_connected(void);
 
 // Publica la muestra actual. No bloquea (encola en el cliente MQTT).

@@ -21,43 +21,39 @@ static char s_avty_topic[64];
 
 // Clase de dispositivo de HA por metrica. Vacio = sin clase (HA no tiene
 // clase para PM4 ni para los indices VOC/NOx de Sensirion).
-static const char *device_class(air_metric_t m)
-{
+static const char *device_class(air_metric_t m) {
     switch (m) {
-    case AIR_PM1:  return "pm1";
-    case AIR_PM25: return "pm25";
-    case AIR_PM10: return "pm10";
-    case AIR_HUM:  return "humidity";
-    case AIR_TEMP: return "temperature";
-    case AIR_CO2:  return "carbon_dioxide";
-    case AIR_NOISE: return "sound_pressure";
-    default:       return "";
+        case AIR_PM1: return "pm1";
+        case AIR_PM25: return "pm25";
+        case AIR_PM10: return "pm10";
+        case AIR_HUM: return "humidity";
+        case AIR_TEMP: return "temperature";
+        case AIR_CO2: return "carbon_dioxide";
+        case AIR_NOISE: return "sound_pressure";
+        default: return "";
     }
 }
 
-static const char *icon(air_metric_t m)
-{
+static const char *icon(air_metric_t m) {
     switch (m) {
-    case AIR_VOC:  return "mdi:air-filter";
-    case AIR_NOX:  return "mdi:molecule";
-    case AIR_PM4:  return "mdi:blur";
-    default:       return "";
+        case AIR_VOC: return "mdi:air-filter";
+        case AIR_NOX: return "mdi:molecule";
+        case AIR_PM4: return "mdi:blur";
+        default: return "";
     }
 }
 
 // Bloque "device" comun a todas las entidades: es lo que hace que HA las
 // agrupe en un solo aparato en vez de en nueve sueltas.
-static int append_device(char *buf, size_t len)
-{
+static int append_device(char *buf, size_t len) {
     const settings_t *cfg = settings_get();
     return snprintf(buf, len,
-        "\"dev\":{\"ids\":[\"%s\"],\"name\":\"%s\","
-        "\"mdl\":\"SEN66 + ESP32-S3 AMOLED 1.75\",\"mf\":\"DIY\",\"sw\":\"%s\"}",
-        net_device_id(), cfg->device_name, APP_VERSION);
+                    "\"dev\":{\"ids\":[\"%s\"],\"name\":\"%s\","
+                    "\"mdl\":\"SEN66 + ESP32-S3 AMOLED 1.75\",\"mf\":\"DIY\",\"sw\":\"%s\"}",
+                    net_device_id(), cfg->device_name, APP_VERSION);
 }
 
-static void publish_discovery_one(air_metric_t m)
-{
+static void publish_discovery_one(air_metric_t m) {
     const settings_t *cfg = settings_get();
     const char *key = air_metric_key(m);
     char topic[160];
@@ -67,12 +63,12 @@ static void publish_discovery_one(air_metric_t m)
              cfg->mqtt_prefix, net_device_id(), key);
 
     int n = snprintf(payload, sizeof(payload),
-        "{\"name\":\"%s\",\"uniq_id\":\"%s_%s\","
-        "\"stat_t\":\"%s\",\"avty_t\":\"%s\","
-        "\"val_tpl\":\"{{ value_json.%s }}\","
-        "\"stat_cla\":\"measurement\",\"sug_dsp_prc\":%d,",
-        air_metric_label(m), net_device_id(), key,
-        s_state_topic, s_avty_topic, key, air_metric_decimals(m));
+                     "{\"name\":\"%s\",\"uniq_id\":\"%s_%s\","
+                     "\"stat_t\":\"%s\",\"avty_t\":\"%s\","
+                     "\"val_tpl\":\"{{ value_json.%s }}\","
+                     "\"stat_cla\":\"measurement\",\"sug_dsp_prc\":%d,",
+                     air_metric_label(m), net_device_id(), key,
+                     s_state_topic, s_avty_topic, key, air_metric_decimals(m));
 
     if (air_metric_unit_ha(m)[0]) {
         n += snprintf(payload + n, sizeof(payload) - n,
@@ -92,8 +88,7 @@ static void publish_discovery_one(air_metric_t m)
 }
 
 // Entidades extra que no salen del sensor: el semaforo global y la cobertura.
-static void publish_discovery_extras(void)
-{
+static void publish_discovery_extras(void) {
     const settings_t *cfg = settings_get();
     char topic[160], payload[640];
     int n;
@@ -101,10 +96,10 @@ static void publish_discovery_extras(void)
     snprintf(topic, sizeof(topic), "%s/sensor/%s/level/config",
              cfg->mqtt_prefix, net_device_id());
     n = snprintf(payload, sizeof(payload),
-        "{\"name\":\"Calidad del aire\",\"uniq_id\":\"%s_level\","
-        "\"stat_t\":\"%s\",\"avty_t\":\"%s\",\"val_tpl\":\"{{ value_json.level }}\","
-        "\"ic\":\"mdi:weather-windy\",",
-        net_device_id(), s_state_topic, s_avty_topic);
+                 "{\"name\":\"Calidad del aire\",\"uniq_id\":\"%s_level\","
+                 "\"stat_t\":\"%s\",\"avty_t\":\"%s\",\"val_tpl\":\"{{ value_json.level }}\","
+                 "\"ic\":\"mdi:weather-windy\",",
+                 net_device_id(), s_state_topic, s_avty_topic);
     n += append_device(payload + n, sizeof(payload) - n);
     n += snprintf(payload + n, sizeof(payload) - n, "}");
     esp_mqtt_client_publish(s_client, topic, payload, n, 0, 1);
@@ -112,11 +107,11 @@ static void publish_discovery_extras(void)
     snprintf(topic, sizeof(topic), "%s/sensor/%s/rssi/config",
              cfg->mqtt_prefix, net_device_id());
     n = snprintf(payload, sizeof(payload),
-        "{\"name\":\"WiFi\",\"uniq_id\":\"%s_rssi\","
-        "\"stat_t\":\"%s\",\"avty_t\":\"%s\",\"val_tpl\":\"{{ value_json.rssi }}\","
-        "\"unit_of_meas\":\"dBm\",\"dev_cla\":\"signal_strength\","
-        "\"stat_cla\":\"measurement\",\"ent_cat\":\"diagnostic\",",
-        net_device_id(), s_state_topic, s_avty_topic);
+                 "{\"name\":\"WiFi\",\"uniq_id\":\"%s_rssi\","
+                 "\"stat_t\":\"%s\",\"avty_t\":\"%s\",\"val_tpl\":\"{{ value_json.rssi }}\","
+                 "\"unit_of_meas\":\"dBm\",\"dev_cla\":\"signal_strength\","
+                 "\"stat_cla\":\"measurement\",\"ent_cat\":\"diagnostic\",",
+                 net_device_id(), s_state_topic, s_avty_topic);
     n += append_device(payload + n, sizeof(payload) - n);
     n += snprintf(payload + n, sizeof(payload) - n, "}");
     esp_mqtt_client_publish(s_client, topic, payload, n, 0, 1);
@@ -125,8 +120,7 @@ static void publish_discovery_extras(void)
 // Bateria. Solo si hay celda conectada: sin ella estas entidades saldrian en
 // Home Assistant para no decir nada nunca, y un aparato enchufado a la red no
 // tiene por que enseñar un porcentaje fantasma.
-static void publish_discovery_battery(void)
-{
+static void publish_discovery_battery(void) {
     pmu_status_t b;
     if (!pmu_available() || pmu_read(&b) != ESP_OK || !b.present) return;
 
@@ -135,30 +129,40 @@ static void publish_discovery_battery(void)
     int n;
 
     // Todo va como diagnostico: es informacion del aparato, no del aire.
-    struct { const char *comp, *key, *name, *extra, *tpl; } ent[] = {
-        {"sensor", "battery", "Bateria",
-         "\"dev_cla\":\"battery\",\"unit_of_meas\":\"%\",\"stat_cla\":\"measurement\",",
-         "{{ value_json.bat }}"},
-        {"sensor", "bat_mv", "Tension de bateria",
-         "\"dev_cla\":\"voltage\",\"unit_of_meas\":\"mV\",\"stat_cla\":\"measurement\",",
-         "{{ value_json.bat_mv }}"},
-        {"binary_sensor", "charging", "Cargando",
-         "\"dev_cla\":\"battery_charging\",\"pl_on\":\"ON\",\"pl_off\":\"OFF\",",
-         "{{ 'ON' if value_json.charging else 'OFF' }}"},
-        {"binary_sensor", "usb", "Alimentacion USB",
-         "\"dev_cla\":\"plug\",\"pl_on\":\"ON\",\"pl_off\":\"OFF\",",
-         "{{ 'ON' if value_json.usb else 'OFF' }}"},
+    struct {
+        const char *comp, *key, *name, *extra, *tpl;
+    } ent[] = {
+        {
+            "sensor", "battery", "Bateria",
+            "\"dev_cla\":\"battery\",\"unit_of_meas\":\"%\",\"stat_cla\":\"measurement\",",
+            "{{ value_json.bat }}"
+        },
+        {
+            "sensor", "bat_mv", "Tension de bateria",
+            "\"dev_cla\":\"voltage\",\"unit_of_meas\":\"mV\",\"stat_cla\":\"measurement\",",
+            "{{ value_json.bat_mv }}"
+        },
+        {
+            "binary_sensor", "charging", "Cargando",
+            "\"dev_cla\":\"battery_charging\",\"pl_on\":\"ON\",\"pl_off\":\"OFF\",",
+            "{{ 'ON' if value_json.charging else 'OFF' }}"
+        },
+        {
+            "binary_sensor", "usb", "Alimentacion USB",
+            "\"dev_cla\":\"plug\",\"pl_on\":\"ON\",\"pl_off\":\"OFF\",",
+            "{{ 'ON' if value_json.usb else 'OFF' }}"
+        },
     };
 
     for (size_t i = 0; i < sizeof(ent) / sizeof(ent[0]); i++) {
         snprintf(topic, sizeof(topic), "%s/%s/%s/%s/config",
                  cfg->mqtt_prefix, ent[i].comp, net_device_id(), ent[i].key);
         n = snprintf(payload, sizeof(payload),
-            "{\"name\":\"%s\",\"uniq_id\":\"%s_%s\","
-            "\"stat_t\":\"%s\",\"avty_t\":\"%s\",\"val_tpl\":\"%s\","
-            "%s\"ent_cat\":\"diagnostic\",",
-            ent[i].name, net_device_id(), ent[i].key,
-            s_state_topic, s_avty_topic, ent[i].tpl, ent[i].extra);
+                     "{\"name\":\"%s\",\"uniq_id\":\"%s_%s\","
+                     "\"stat_t\":\"%s\",\"avty_t\":\"%s\",\"val_tpl\":\"%s\","
+                     "%s\"ent_cat\":\"diagnostic\",",
+                     ent[i].name, net_device_id(), ent[i].key,
+                     s_state_topic, s_avty_topic, ent[i].tpl, ent[i].extra);
         n += append_device(payload + n, sizeof(payload) - n);
         n += snprintf(payload + n, sizeof(payload) - n, "}");
         esp_mqtt_client_publish(s_client, topic, payload, n, 0, 1);
@@ -166,8 +170,7 @@ static void publish_discovery_battery(void)
     ESP_LOGI(TAG, "bateria detectada: publicadas sus 4 entidades");
 }
 
-static void publish_discovery(void)
-{
+static void publish_discovery(void) {
     // Prefijo vacio = no queremos autodescubrimiento (p.ej. se usa Homebridge
     // en vez de Home Assistant). Sin esto los mensajes salian igual, con el
     // tema empezando por '/', que es basura retenida en el broker.
@@ -175,42 +178,41 @@ static void publish_discovery(void)
         ESP_LOGI(TAG, "sin prefijo de descubrimiento, no publico configuracion");
         return;
     }
-    for (int m = 0; m < AIR_METRIC_COUNT; m++) publish_discovery_one((air_metric_t)m);
+    for (int m = 0; m < AIR_METRIC_COUNT; m++) publish_discovery_one((air_metric_t) m);
     publish_discovery_extras();
     publish_discovery_battery();
     ESP_LOGI(TAG, "descubrimiento publicado (%d entidades del aire)", AIR_METRIC_COUNT + 2);
 }
 
-static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data)
-{
-    (void)arg; (void)base;
+static void mqtt_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
+    (void) arg;
+    (void) base;
     const esp_mqtt_event_handle_t e = data;
-    switch ((esp_mqtt_event_id_t)id) {
-    case MQTT_EVENT_CONNECTED:
-        s_connected = true;
-        ESP_LOGI(TAG, "conectado al broker");
-        // Reafirmamos lo que sabemos del sensor, que puede estar caido justo
-        // cuando el broker vuelve.
-        esp_mqtt_client_publish(s_client, s_avty_topic,
-                                s_available ? "online" : "offline", 0, 1, 1);
-        publish_discovery();
-        break;
-    case MQTT_EVENT_DISCONNECTED:
-        s_connected = false;
-        ESP_LOGW(TAG, "desconectado del broker");
-        break;
-    case MQTT_EVENT_ERROR:
-        if (e && e->error_handle) {
-            ESP_LOGW(TAG, "error mqtt (tipo %d)", e->error_handle->error_type);
-        }
-        break;
-    default:
-        break;
+    switch ((esp_mqtt_event_id_t) id) {
+        case MQTT_EVENT_CONNECTED:
+            s_connected = true;
+            ESP_LOGI(TAG, "conectado al broker");
+            // Reafirmamos lo que sabemos del sensor, que puede estar caido justo
+            // cuando el broker vuelve.
+            esp_mqtt_client_publish(s_client, s_avty_topic,
+                                    s_available ? "online" : "offline", 0, 1, 1);
+            publish_discovery();
+            break;
+        case MQTT_EVENT_DISCONNECTED:
+            s_connected = false;
+            ESP_LOGW(TAG, "desconectado del broker");
+            break;
+        case MQTT_EVENT_ERROR:
+            if (e && e->error_handle) {
+                ESP_LOGW(TAG, "error mqtt (tipo %d)", e->error_handle->error_type);
+            }
+            break;
+        default:
+            break;
     }
 }
 
-void ha_mqtt_start(void)
-{
+void ha_mqtt_start(void) {
     const settings_t *cfg = settings_get();
     if (cfg->mqtt_uri[0] == '\0') {
         ESP_LOGW(TAG, "sin broker configurado, no publico");
@@ -245,8 +247,7 @@ void ha_mqtt_start(void)
     ESP_LOGI(TAG, "cliente arrancado hacia %s", cfg->mqtt_uri);
 }
 
-void ha_mqtt_stop(void)
-{
+void ha_mqtt_stop(void) {
     if (!s_client) return;
     esp_mqtt_client_publish(s_client, s_avty_topic, "offline", 0, 1, 1);
     esp_mqtt_client_stop(s_client);
@@ -257,8 +258,7 @@ void ha_mqtt_stop(void)
 
 bool ha_mqtt_connected(void) { return s_connected; }
 
-void ha_mqtt_set_available(bool available)
-{
+void ha_mqtt_set_available(bool available) {
     if (available == s_available) return;
     s_available = available;
     ESP_LOGW(TAG, "disponibilidad -> %s", available ? "online" : "offline");
@@ -268,8 +268,7 @@ void ha_mqtt_set_available(bool available)
     }
 }
 
-void ha_mqtt_publish(const air_sample_t *s)
-{
+void ha_mqtt_publish(const air_sample_t *s) {
     if (!s_client || !s_connected || !s->valid || !s_available) return;
 
     char json[512];
@@ -279,8 +278,8 @@ void ha_mqtt_publish(const air_sample_t *s)
         // conocido en vez de mostrar "desconocido" mientras el sensor calienta.
         if (isnan(s->v[m])) continue;
         n += snprintf(json + n, sizeof(json) - n, "%s\"%s\":%.*f",
-                      n > 1 ? "," : "", air_metric_key((air_metric_t)m),
-                      air_metric_decimals((air_metric_t)m), s->v[m]);
+                      n > 1 ? "," : "", air_metric_key((air_metric_t) m),
+                      air_metric_decimals((air_metric_t) m), s->v[m]);
     }
     // El nivel va como identificador estable en ingles, NO traducido: si
     // cambiara con el idioma de la pantalla romperia las automatizaciones de

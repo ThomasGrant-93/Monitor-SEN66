@@ -26,11 +26,13 @@
 // Configura el ES7210 y arranca la tarea de medida. Necesita que sound_init()
 // se haya llamado antes: es quien crea el canal de recepcion.
 esp_err_t mic_init(i2c_master_bus_handle_t bus);
+
 bool mic_available(void);
 
 // Nivel RMS de la ultima ventana y pico de la misma, en dBFS. NAN mientras
 // no haya ninguna medida todavia.
 float mic_level_dbfs(void);
+
 float mic_peak_dbfs(void);
 
 // Texto corto con lo que ha pasado: "ok", o el motivo por el que no mide.

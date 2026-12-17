@@ -39,14 +39,12 @@ static bool s_disp_on = true;
 // (Upstream: esp-bsp #700; el arreglo de 2.7.2 solo cubre el caso del encoder.)
 static lv_indev_t *s_touch_indev;
 
-static void IRAM_ATTR touch_isr_cb(esp_lcd_touch_handle_t tp)
-{
-    (void)tp;
+static void IRAM_ATTR touch_isr_cb(esp_lcd_touch_handle_t tp) {
+    (void) tp;
     lvgl_port_task_wake(LVGL_PORT_EVENT_TOUCH, s_touch_indev);
 }
 
-static void touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
-{
+static void touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data) {
     esp_lcd_touch_handle_t tp = lv_indev_get_driver_data(indev);
     esp_lcd_touch_point_data_t pts[CONFIG_ESP_LCD_TOUCH_MAX_POINTS] = {0};
     uint8_t cnt = 0;
@@ -68,8 +66,7 @@ static void touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
     }
 }
 
-static esp_err_t touch_attach(lv_display_t *disp, esp_lcd_touch_handle_t touch)
-{
+static esp_err_t touch_attach(lv_display_t *disp, esp_lcd_touch_handle_t touch) {
     const bool has_int = (BOARD_TOUCH_PIN_INT != GPIO_NUM_NC);
 
     lvgl_port_lock(0);
@@ -98,8 +95,7 @@ static esp_err_t touch_attach(lv_display_t *disp, esp_lcd_touch_handle_t touch)
 // Los AMOLED QSPI (CO5300) exigen ventanas de volcado alineadas a 2 px; con
 // bordes impares el panel pinta basura (lineas verdes) en los limites del
 // area. Redondeamos toda area invalidada a inicio par / fin impar.
-static void round_area_cb(lv_event_t *e)
-{
+static void round_area_cb(lv_event_t *e) {
     lv_area_t *a = lv_event_get_param(e);
     a->x1 &= ~1;
     a->y1 &= ~1;
@@ -111,8 +107,7 @@ static void round_area_cb(lv_event_t *e)
 // nunca pinta muestran basura. set_gap no cubre todas las combinaciones con
 // rotacion: barremos toda la GRAM a negro una vez (en AMOLED negro = pixel
 // apagado, asi que no vuelve a verse).
-static void panel_clear_gram(esp_lcd_panel_handle_t panel)
-{
+static void panel_clear_gram(esp_lcd_panel_handle_t panel) {
     const int gram = 480, stripe = 24;
     uint8_t *black = heap_caps_calloc(1, gram * stripe * 2,
                                       MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
@@ -124,8 +119,7 @@ static void panel_clear_gram(esp_lcd_panel_handle_t panel)
     free(black);
 }
 
-static esp_err_t panel_init(esp_lcd_panel_handle_t *out_panel)
-{
+static esp_err_t panel_init(esp_lcd_panel_handle_t *out_panel) {
     const spi_bus_config_t bus_cfg = CO5300_PANEL_BUS_QSPI_CONFIG(
         BOARD_LCD_PIN_PCLK,
         BOARD_LCD_PIN_DATA0, BOARD_LCD_PIN_DATA1,
@@ -135,14 +129,14 @@ static esp_err_t panel_init(esp_lcd_panel_handle_t *out_panel)
                         TAG, "spi bus");
 
     esp_lcd_panel_io_spi_config_t io_cfg =
-        CO5300_PANEL_IO_QSPI_CONFIG(BOARD_LCD_PIN_CS, NULL, NULL);
+            CO5300_PANEL_IO_QSPI_CONFIG(BOARD_LCD_PIN_CS, NULL, NULL);
     io_cfg.pclk_hz = 80 * 1000 * 1000; // el macro trae 40; el panel aguanta 80
-    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)BOARD_LCD_QSPI_HOST,
+    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t) BOARD_LCD_QSPI_HOST,
                                                  &io_cfg, &s_panel_io),
                         TAG, "panel io");
 
     co5300_vendor_config_t vendor_cfg = {
-        .flags = { .use_qspi_interface = 1 },
+        .flags = {.use_qspi_interface = 1},
     };
     const esp_lcd_panel_dev_config_t panel_cfg = {
         .reset_gpio_num = BOARD_LCD_PIN_RST,
@@ -163,8 +157,7 @@ static esp_err_t panel_init(esp_lcd_panel_handle_t *out_panel)
     return ESP_OK;
 }
 
-static esp_err_t touch_init(esp_lcd_touch_handle_t *out_touch)
-{
+static esp_err_t touch_init(esp_lcd_touch_handle_t *out_touch) {
     const i2c_master_bus_config_t i2c_cfg = {
         .i2c_port = BOARD_I2C_PORT,
         .sda_io_num = BOARD_I2C_PIN_SDA,
@@ -188,7 +181,7 @@ static esp_err_t touch_init(esp_lcd_touch_handle_t *out_touch)
         .y_max = BOARD_LCD_V_RES,
         .rst_gpio_num = BOARD_TOUCH_PIN_RST,
         .int_gpio_num = BOARD_TOUCH_PIN_INT, // sin INT, leer por I2C puede colgar ~1s
-        .levels = { .reset = 0, .interrupt = 0 },
+        .levels = {.reset = 0, .interrupt = 0},
         // Misma tabla de angulos que el panel, pero sobre
         // BOARD_TOUCH_ROTATION, que ya incluye el desfase de montaje.
         .flags = {
@@ -204,8 +197,7 @@ static esp_err_t touch_init(esp_lcd_touch_handle_t *out_touch)
     return esp_lcd_touch_new_i2c_cst9217(tp_io, &tp_cfg, out_touch);
 }
 
-esp_err_t display_init(void)
-{
+esp_err_t display_init(void) {
     esp_lcd_panel_handle_t panel;
     ESP_RETURN_ON_ERROR(panel_init(&panel), TAG, "panel");
 
@@ -223,18 +215,18 @@ esp_err_t display_init(void)
     // ~192 KB de Hamlet). Lo dimensionamos con lo que hay de verdad en vez
     // de con un numero fijo, que es como se llego a un bootloop.
     const size_t largest =
-        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+            heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
     // 56 KB de margen: con 144 KB contiguos salen 96 filas, que se vuelcan
     // en los mismos 5 trozos por frame que 114, pero dejan 16 KB mas de heap
     // interno para WiFi en modo estacion, MQTT y OTA.
     const size_t reserve = 56 * 1024;
     const size_t usable = largest > reserve ? largest - reserve : largest / 2;
-    int rows = (int)(usable / (BOARD_LCD_H_RES * sizeof(uint16_t)));
+    int rows = (int) (usable / (BOARD_LCD_H_RES * sizeof(uint16_t)));
     if (rows > 185) rows = 185; // por encima no aporta: son 466 lineas
-    if (rows < 40) rows = 40;   // por debajo el refresco se nota a tirones
+    if (rows < 40) rows = 40; // por debajo el refresco se nota a tirones
     ESP_LOGI(TAG, "bloque DMA interno libre %u KB -> buffer LVGL de %d filas (%u KB)",
-             (unsigned)(largest / 1024), rows,
-             (unsigned)(rows * BOARD_LCD_H_RES * 2 / 1024));
+             (unsigned) (largest / 1024), rows,
+             (unsigned) (rows * BOARD_LCD_H_RES * 2 / 1024));
 
     const lvgl_port_display_cfg_t disp_cfg = {
         .io_handle = s_panel_io,
@@ -275,8 +267,7 @@ esp_err_t display_init(void)
 lv_display_t *display_get(void) { return s_disp; }
 i2c_master_bus_handle_t display_i2c_bus(void) { return s_i2c_bus; }
 
-void display_set_brightness(uint8_t level)
-{
+void display_set_brightness(uint8_t level) {
     if (!s_panel_io) return;
 
     // En este AMOLED el brillo 0 es el MINIMO, no apagado: el panel sigue

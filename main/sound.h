@@ -12,12 +12,13 @@
 #include "esp_err.h"
 
 typedef enum {
-    SOUND_ALERT,   // dos pitidos: el CO2 ha pasado del umbral
-    SOUND_CLEAR,   // un tono descendente: ya se ha ventilado
-    SOUND_TEST,    // para el boton de prueba del panel web
+    SOUND_ALERT, // dos pitidos: el CO2 ha pasado del umbral
+    SOUND_CLEAR, // un tono descendente: ya se ha ventilado
+    SOUND_TEST, // para el boton de prueba del panel web
 } sound_effect_t;
 
 esp_err_t sound_init(i2c_master_bus_handle_t bus);
+
 bool sound_available(void);
 
 // Encola un efecto. No bloquea: si la cola esta llena, se descarta.

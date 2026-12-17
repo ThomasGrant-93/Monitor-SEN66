@@ -33,19 +33,16 @@ static uint8_t s_volume = 60;
 // de reloj fijos para nuestra unica frecuencia (16 kHz con MCLK a 4,096 MHz:
 // fila {4096000, 16000, pre_div 1, mult 0, adc/dac_div 1, bclk_div 4,
 // osr 0x10, lrck 0x00FF} de su tabla).
-static esp_err_t reg_write(uint8_t reg, uint8_t val)
-{
+static esp_err_t reg_write(uint8_t reg, uint8_t val) {
     const uint8_t b[2] = {reg, val};
     return i2c_master_transmit(s_codec, b, 2, 100);
 }
 
-static esp_err_t reg_read(uint8_t reg, uint8_t *val)
-{
+static esp_err_t reg_read(uint8_t reg, uint8_t *val) {
     return i2c_master_transmit_receive(s_codec, &reg, 1, val, 1, 100);
 }
 
-static esp_err_t codec_init(void)
-{
+static esp_err_t codec_init(void) {
     uint8_t v;
     ESP_RETURN_ON_ERROR(reg_write(0x00, 0x1F), TAG, "reset");
     vTaskDelay(pdMS_TO_TICKS(20));
@@ -56,32 +53,33 @@ static esp_err_t codec_init(void)
     // GPIO42; la nota antigua de derivarlo de BCLK era de otra revision).
     ESP_RETURN_ON_ERROR(reg_write(0x01, 0x3F), TAG, "clk");
     if (reg_read(0x02, &v) == ESP_OK) reg_write(0x02, v & 0x07);
-    reg_write(0x03, 0x10);   // fs_mode 0, adc_osr 0x10
-    reg_write(0x04, 0x10);   // dac_osr
-    reg_write(0x05, 0x00);   // adc_div y dac_div a 1
+    reg_write(0x03, 0x10); // fs_mode 0, adc_osr 0x10
+    reg_write(0x04, 0x10); // dac_osr
+    reg_write(0x05, 0x00); // adc_div y dac_div a 1
     if (reg_read(0x06, &v) == ESP_OK) reg_write(0x06, (uint8_t)((v & 0xE0) | 0x03)); // bclk_div 4
-    if (reg_read(0x07, &v) == ESP_OK) reg_write(0x07, (uint8_t)(v & 0xC0));          // lrck_h
-    reg_write(0x08, 0xFF);   // lrck_l
+    if (reg_read(0x07, &v) == ESP_OK) reg_write(0x07, (uint8_t)(v & 0xC0)); // lrck_h
+    reg_write(0x08, 0xFF); // lrck_l
 
     // Formato: esclavo, I2S, 16 bits
     if (reg_read(0x00, &v) == ESP_OK) reg_write(0x00, (uint8_t)(v & 0xBF));
     reg_write(0x09, 3 << 2);
     reg_write(0x0A, 3 << 2);
 
-    reg_write(0x0D, 0x01);   // alimentar la parte analogica
+    reg_write(0x0D, 0x01); // alimentar la parte analogica
     reg_write(0x0E, 0x02);
-    reg_write(0x12, 0x00);   // encender el DAC
-    reg_write(0x13, 0x10);   // salida hacia el amplificador
+    reg_write(0x12, 0x00); // encender el DAC
+    reg_write(0x13, 0x10); // salida hacia el amplificador
     reg_write(0x1C, 0x6A);
     reg_write(0x37, 0x08);
     return ESP_OK;
 }
 
 // Un tono: frecuencia, duracion y silencio posterior.
-typedef struct { uint16_t hz, ms, gap_ms; } tone_t;
+typedef struct {
+    uint16_t hz, ms, gap_ms;
+} tone_t;
 
-static void play_tone(const tone_t *t)
-{
+static void play_tone(const tone_t *t) {
     if (t->hz) {
         // Onda cuadrada: mas fuerte que una senoidal a igual amplitud y
         // trivial de generar. En un avisador es justo lo que se quiere.
@@ -111,9 +109,8 @@ static void play_tone(const tone_t *t)
     }
 }
 
-static void sound_task(void *arg)
-{
-    (void)arg;
+static void sound_task(void *arg) {
+    (void) arg;
     sound_effect_t fx;
     for (;;) {
         if (xQueueReceive(s_queue, &fx, portMAX_DELAY) != pdTRUE) continue;
@@ -121,8 +118,11 @@ static void sound_task(void *arg)
         static const tone_t alerta[] = {{880, 180, 90}, {880, 180, 0}, {0, 0, 0}};
         static const tone_t despejado[] = {{880, 120, 20}, {660, 160, 0}, {0, 0, 0}};
         static const tone_t prueba[] = {{660, 120, 40}, {880, 120, 40}, {1100, 160, 0}, {0, 0, 0}};
-        const tone_t *seq = fx == SOUND_ALERT ? alerta
-                          : fx == SOUND_CLEAR ? despejado : prueba;
+        const tone_t *seq = fx == SOUND_ALERT
+                                ? alerta
+                                : fx == SOUND_CLEAR
+                                      ? despejado
+                                      : prueba;
 
         // El amplificador solo se enciende mientras suena: dejarlo activo
         // mete un siseo constante por el altavoz.
@@ -136,8 +136,7 @@ static void sound_task(void *arg)
     }
 }
 
-esp_err_t sound_init(i2c_master_bus_handle_t bus)
-{
+esp_err_t sound_init(i2c_master_bus_handle_t bus) {
     const gpio_config_t pa = {
         .pin_bit_mask = 1ULL << BOARD_I2S_PIN_PA_EN,
         .mode = GPIO_MODE_OUTPUT,
@@ -159,9 +158,9 @@ esp_err_t sound_init(i2c_master_bus_handle_t bus)
         .gpio_cfg = {
             .mclk = BOARD_I2S_PIN_MCLK,
             .bclk = BOARD_I2S_PIN_BCLK,
-            .ws   = BOARD_I2S_PIN_LRCLK,
+            .ws = BOARD_I2S_PIN_LRCLK,
             .dout = BOARD_I2S_PIN_DOUT,
-            .din  = I2S_GPIO_UNUSED,
+            .din = I2S_GPIO_UNUSED,
         },
     };
     std_cfg.clk_cfg.mclk_multiple = MCLK_MULT;
@@ -172,9 +171,9 @@ esp_err_t sound_init(i2c_master_bus_handle_t bus)
     // reproduccion. Descartarla es cosa de mic.c.
     i2s_std_config_t rx_cfg = std_cfg;
     rx_cfg.slot_cfg = (i2s_std_slot_config_t)
-        I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
+            I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
     rx_cfg.gpio_cfg.dout = I2S_GPIO_UNUSED;
-    rx_cfg.gpio_cfg.din  = BOARD_I2S_PIN_DIN;
+    rx_cfg.gpio_cfg.din = BOARD_I2S_PIN_DIN;
     ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_rx, &rx_cfg), TAG, "i2s std rx");
 
     const i2c_device_config_t dev_cfg = {
@@ -208,14 +207,12 @@ bool sound_available(void) { return s_ready; }
 
 i2s_chan_handle_t sound_i2s_rx(void) { return s_rx; }
 
-void sound_play(sound_effect_t fx)
-{
+void sound_play(sound_effect_t fx) {
     if (!s_ready) return;
     xQueueSend(s_queue, &fx, 0); // sin esperar: un aviso perdido no es grave
 }
 
-void sound_set_volume(uint8_t percent)
-{
+void sound_set_volume(uint8_t percent) {
     if (percent > 100) percent = 100;
     s_volume = percent;
     if (s_codec) reg_write(0x32, percent ? (uint8_t)((percent * 256 / 100) - 1) : 0);

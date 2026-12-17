@@ -37,15 +37,15 @@ Las funciones `apply` estan probadas contra el JSON real del aparato.
 
 ## Que se ve y que no
 
-| Metrica | En HomeKit |
-|---|---|
-| Nivel global | Calidad del aire, escala 1-5 (mapeo 1:1 con los cinco del firmware) |
-| PM2.5, PM10 | Densidades, en el detalle del accesorio |
-| CO2 | Nivel en ppm + accesorio de CO2 que avisa por encima de 1200 ppm |
-| Temperatura, humedad | Servicios dentro del mismo accesorio |
-| **VOC y NOx** | **No aparecen** |
-| Bateria | Nivel, estado de carga y aviso de bateria baja, si hay celda |
-| **Ruido** | **No como numero**: HomeKit no tiene sensor de sonido. Va como binario "Ruido alto" |
+| Metrica              | En HomeKit                                                                          |
+|----------------------|-------------------------------------------------------------------------------------|
+| Nivel global         | Calidad del aire, escala 1-5 (mapeo 1:1 con los cinco del firmware)                 |
+| PM2.5, PM10          | Densidades, en el detalle del accesorio                                             |
+| CO2                  | Nivel en ppm + accesorio de CO2 que avisa por encima de 1200 ppm                    |
+| Temperatura, humedad | Servicios dentro del mismo accesorio                                                |
+| **VOC y NOx**        | **No aparecen**                                                                     |
+| Bateria              | Nivel, estado de carga y aviso de bateria baja, si hay celda                        |
+| **Ruido**            | **No como numero**: HomeKit no tiene sensor de sonido. Va como binario "Ruido alto" |
 
 VOC y NOx se quedan fuera a proposito: HomeKit espera densidades en ug/m3 y
 el SEN66 da *indices* adimensionales (1-500). Publicarlos como si fueran una

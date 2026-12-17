@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS
+        SRCS
         "app_main.c"
         "air.c"
         "display.c"
@@ -13,6 +13,11 @@ idf_component_register(
         "fonts/font_de_22.c"
         "fonts/font_de_28.c"
         "fonts/font_de_48.c"
+        "fonts/font_ru_14.c"
+        "fonts/font_ru_16.c"
+        "fonts/font_ru_22.c"
+        "fonts/font_ru_28.c"
+        "fonts/font_ru_48.c"
         "net.c"
         "pmu_axp2101.c"
         "sound.c"
@@ -21,10 +26,11 @@ idf_component_register(
         "settings.c"
         "ui.c"
         "webcfg.c"
-    INCLUDE_DIRS
+        INCLUDE_DIRS
         "."
-    PRIV_REQUIRES
+        PRIV_REQUIRES
         driver
+        esp_driver_i2s
         esp_lcd
         esp_timer
         esp_wifi
@@ -33,7 +39,7 @@ idf_component_register(
         esp_app_format
         app_update
         mqtt
-        json
+        cjson
         nvs_flash
 )
 

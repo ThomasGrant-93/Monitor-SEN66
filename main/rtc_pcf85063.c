@@ -13,8 +13,7 @@ static i2c_master_dev_handle_t s_dev;
 static uint8_t bcd2dec(uint8_t v) { return (v >> 4) * 10 + (v & 0x0f); }
 static uint8_t dec2bcd(uint8_t v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
 
-esp_err_t rtc_pcf85063_init(i2c_master_bus_handle_t bus)
-{
+esp_err_t rtc_pcf85063_init(i2c_master_bus_handle_t bus) {
     const i2c_device_config_t cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = PCF85063_ADDR,
@@ -23,8 +22,7 @@ esp_err_t rtc_pcf85063_init(i2c_master_bus_handle_t bus)
     return i2c_master_bus_add_device(bus, &cfg, &s_dev);
 }
 
-esp_err_t rtc_pcf85063_get(struct tm *out)
-{
+esp_err_t rtc_pcf85063_get(struct tm *out) {
     ESP_RETURN_ON_FALSE(s_dev, ESP_ERR_INVALID_STATE, TAG, "sin init");
 
     const uint8_t reg = PCF85063_REG_TIME;
@@ -47,16 +45,15 @@ esp_err_t rtc_pcf85063_get(struct tm *out)
     return ESP_OK;
 }
 
-esp_err_t rtc_pcf85063_set(const struct tm *t)
-{
+esp_err_t rtc_pcf85063_set(const struct tm *t) {
     ESP_RETURN_ON_FALSE(s_dev, ESP_ERR_INVALID_STATE, TAG, "sin init");
 
     const uint8_t buf[8] = {
         PCF85063_REG_TIME,
-        dec2bcd((uint8_t)t->tm_sec), // bit7 = 0: limpia el flag OS
-        dec2bcd((uint8_t)t->tm_min),
-        dec2bcd((uint8_t)t->tm_hour),
-        dec2bcd((uint8_t)t->tm_mday),
+        dec2bcd((uint8_t) t->tm_sec), // bit7 = 0: limpia el flag OS
+        dec2bcd((uint8_t) t->tm_min),
+        dec2bcd((uint8_t) t->tm_hour),
+        dec2bcd((uint8_t) t->tm_mday),
         (uint8_t)(t->tm_wday & 0x07),
         dec2bcd((uint8_t)(t->tm_mon + 1)),
         dec2bcd((uint8_t)(t->tm_year - 100)),

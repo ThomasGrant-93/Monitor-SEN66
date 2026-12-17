@@ -62,9 +62,8 @@ táctil, PMU, RTC o audio**, y añadirle lo que se aprenda.
   se pinta entero y lleva indicador del mismo grosor que la pista; los de
   medida llevan el indicador 8 px más fino, porque a igual grosor un valor
   pequeño dibuja un pegote suelto que parece un fallo de render.
-- `lv_chart` trabaja con enteros. Para métricas con decimales (temperatura,
-  PM) hay que **escalar ×10** antes de meterlas o la curva sale escalonada
-  (`chart_refresh`).
+- `lv_chart` trabaja con enteros. Para métricas con decimales (temperatura, PM)
+  hay que **escalar ×10** antes de meterlas o la curva sale escalonada (`chart_refresh`).
 
 ## Flujo de trabajo
 
@@ -145,8 +144,8 @@ firmware 4.1) funcionando en GPIO17/18. Lo que se aprendió:
 
 ## Pendiente
 
-1. Fotos del cableado en la ficha de MakerWorld. El texto ya está pegado
-   (22-08-2026); falta una foto del header cableado, que quita la duda que el
+1. Fotos del cableado en la ficha de MakerWorld. El texto ya está pegado (22-08-2026); falta una foto del header
+   cableado, que quita la duda que el
    texto no quita del todo.
 
 ## Hecho, por si se busca
@@ -157,10 +156,9 @@ firmware 4.1) funcionando en GPIO17/18. Lo que se aprendió:
   ni la limpieza semanal hacian nada. Va por `fan_clean_run()`, unos 12,5 s sin
   lecturas. Y el tactil ya no usa `lvgl_port_add_touch()`, que aborta con una
   sola lectura fallida: no volver a el sin mirar si Espressif quito ese
-  `ESP_ERROR_CHECK`.
-  **Medido en la placa (03-12-2026)**: el ruido sube de -70 a -59 dBFS durante
-  10 s, la primera lectura vuelve a los 14 s y el CO2 a los 19. VOC y NOx dan
-  **0 unos 45 s** y luego el VOC se quedo en 37 cuando antes marcaba 81, siete
+  `ESP_ERROR_CHECK`. **Medido en la placa (03-12-2026)**: el ruido sube de -70 a -59 dBFS durante
+  10 s, la primera lectura vuelve a los 14 s y el CO2 a los 19. VOC y NOx dan **0 unos 45 s** y luego el VOC se quedo en
+  37 cuando antes marcaba 81, siete
   minutos despues. No es el 100 de un algoritmo recien borrado, pero no esta
   claro si es el sensor enfriandose o el aire: mirarlo en el historico.
 - **Sonometro (1.4.0)**. Los micros van a un **ES7210 en 0x40**, no al ES8311.
@@ -186,16 +184,16 @@ firmware 4.1) funcionando en GPIO17/18. Lo que se aprendió:
 
 - **El ventilador del SEN66 aporta 0,9 dB al suelo de ruido** (09-09-2026), o
   sea el ventilador solo esta en unos **36 dB SPL**: real pero quince dB por
-  debajo de una habitacion normal. Ocho ventanas de 45 s alternando, mirando el
-  **minimo**: ON −68,0 −68,0 −68,4 −69,1 −69,3 (media −68,6) contra OFF −69,2
+  debajo de una habitacion normal. Ocho ventanas de 45 s alternando, mirando el **minimo**: ON −68,0 −68,0 −68,4 −69,1
+  −69,3 (media −68,6) contra OFF −69,2
   −69,6 −69,6 (media −69,5). Los tres OFF por debajo de los cinco ON y con un
   cuarto de su dispersion. **Esto corrige el intento de agosto**, que con
   ventanas cortas dio +5,2 dB y luego −5,6 dB (imposible) y se cerro como "no
   medible": fallaba el metodo, no el ventilador. Recetas que lo desbloquearon:
   ventanas de 45 s, el minimo o el percentil 5 como estadistica, y **alternar
   A/B/A/B en vez de medir A una vez y B otra**.
-- **El nivel que se publica es instantaneo** (RMS de 125 ms), no un promedio,
-  **el suelo del aparato esta en 43 dB** y **no hay ponderacion A**: el calculo
+- **El nivel que se publica es instantaneo** (RMS de 125 ms), no un promedio, **el suelo del aparato esta en 43 dB** y
+  **no hay ponderacion A**: el calculo
   es el RMS crudo. Las tres cosas juntas explican que marque 53 dB donde un
   medidor domestico marca 37 sin que ninguno este mal. La curva A quita sobre
   todo graves, que es lo unico que queda en una sala silenciosa, asi que la
@@ -219,17 +217,17 @@ firmware 4.1) funcionando en GPIO17/18. Lo que se aprendió:
   un termómetro independiente, los tres en la misma mesa. El razonamiento
   entero está en el README, en "Sobre medir el desvío", y los datos crudos en
   la DietPi, `/root/comparacion-20260821.csv`. En corto:
-  - Contra la referencia el SEN66 está a **+0,4 °C**, dentro de su propia
-    tolerancia (±0,5 °C). El desvío de humedad que veíamos era **del Qingping**
-    (+8,9 %), no del SEN66.
-  - La diferencia de temperatura **no es constante**: va de +0,20 a +1,30 °C
-    según la hora. Un offset fijo acierta a una hora y falla a otra.
-  - En CO₂ la discrepancia es de **pendiente, no de cero**:
-    `SEN66 = 1,20 × Qingping − 138`, cruzándose en 675 ppm. Por debajo el SEN66
-    marca menos y por encima más.
-  - La ASC del CO₂ **está bien**: los 403 ppm de una tarde parecían un cero
-    anclado, pero la curva nocturna (403 → 831 al amanecer) demuestra que la
-    tarde estaba ventilada de verdad.
+    - Contra la referencia el SEN66 está a **+0,4 °C**, dentro de su propia
+      tolerancia (±0,5 °C). El desvío de humedad que veíamos era **del Qingping**
+      (+8,9 %), no del SEN66.
+    - La diferencia de temperatura **no es constante**: va de +0,20 a +1,30 °C
+      según la hora. Un offset fijo acierta a una hora y falla a otra.
+    - En CO₂ la discrepancia es de **pendiente, no de cero**:
+      `SEN66 = 1,20 × Qingping − 138`, cruzándose en 675 ppm. Por debajo el SEN66
+      marca menos y por encima más.
+    - La ASC del CO₂ **está bien**: los 403 ppm de una tarde parecían un cero
+      anclado, pero la curva nocturna (403 → 831 al amanecer) demuestra que la
+      tarde estaba ventilada de verdad.
 - **Tres lecciones de método, todas pagadas en esta sesión**: comparar dos
   aparatos da la diferencia y nunca quién acierta; hay que medir un ciclo de
   24 h porque una diferencia "constante" suele serlo solo de día; y hay que
@@ -240,8 +238,7 @@ firmware 4.1) funcionando en GPIO17/18. Lo que se aprendió:
   La recalibración no se ejecuta en el hilo del servidor: el comando exige la
   medición parada, así que el panel la encola y la corre `sensor_task`. Dos
   detalles de la documentación de Sensirion que no se deducen del código: la
-  corrección devuelta lleva un **desplazamiento de 0x8000**, y hay que esperar
-  **600 ms entre parar y recalibrar**.
+  corrección devuelta lleva un **desplazamiento de 0x8000**, y hay que esperar **600 ms entre parar y recalibrar**.
 - **El camino de la recalibración no está probado contra hardware**: dispararla
   escribe en la EEPROM del sensor y solo tiene sentido al aire libre a 420 ppm.
   Validación, encolado y rechazo de referencias imposibles sí están probados.

@@ -23,9 +23,9 @@ typedef struct {
     float acc[AIR_METRIC_COUNT];
     uint16_t nacc[AIR_METRIC_COUNT];
     uint32_t slot_seconds;
-    int64_t cur_slot;   // ranura absoluta en curso; -1 = aun sin datos
-    uint16_t head;      // posicion de cur_slot dentro del anillo
-    uint32_t filled;    // ranuras escritas desde el arranque (tope SLOTS)
+    int64_t cur_slot; // ranura absoluta en curso; -1 = aun sin datos
+    uint16_t head; // posicion de cur_slot dentro del anillo
+    uint32_t filled; // ranuras escritas desde el arranque (tope SLOTS)
 } air_history_t;
 
 void air_history_init(air_history_t *h, uint32_t slot_seconds);

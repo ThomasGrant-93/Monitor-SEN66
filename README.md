@@ -1,6 +1,7 @@
 # AirRing — Monitor SEN66
 
-**Carcasa imprimible en MakerWorld: [AirRing](https://makerworld.com/en/models/3199590-airring-air-quality-monitor-mqtt)**
+**Carcasa imprimible en
+MakerWorld: [AirRing](https://makerworld.com/en/models/3199590-airring-air-quality-monitor-mqtt)**
 
 Monitor de calidad del aire para la **Waveshare ESP32-S3-Touch-AMOLED-1.75**
 (466×466 redonda) con un **Sensirion SEN66**, pantalla autónoma y
@@ -33,24 +34,24 @@ para el histórico y un simulador de escritorio para iterar la pantalla.
   desenchufar (~6 h medidas con una celda de 1000 mAh).
 - La pantalla habla **español, inglés y alemán**.
 
-| Resumen | CO₂ | Partículas |
-|---|---|---|
+| Resumen                    | CO₂                        | Partículas                 |
+|----------------------------|----------------------------|----------------------------|
 | ![](docs/img/pagina_0.png) | ![](docs/img/pagina_1.png) | ![](docs/img/pagina_2.png) |
-| **Gases** | **Clima** | **Reposo** |
-| ![](docs/img/pagina_3.png) | ![](docs/img/pagina_4.png) | ![](docs/img/reposo.png) |
+| **Gases**                  | **Clima**                  | **Reposo**                 |
+| ![](docs/img/pagina_3.png) | ![](docs/img/pagina_4.png) | ![](docs/img/reposo.png)   |
 
 *(capturas del simulador incluido, que ejecuta la misma UI que el firmware)*
 
 ## Piezas
 
-| Pieza | Notas |
-|---|---|
-| Waveshare ESP32-S3-Touch-AMOLED-1.75 | SKU 31261 (las variantes -B y -G también sirven) — [tienda Waveshare](https://www.waveshare.com/esp32-s3-touch-amoled-1.75.htm) o la **-G** en Amazon: 🇪🇸 [.es](https://www.amazon.es/dp/B0F7XWWMJW?tag=capsuleradar-21) · 🇺🇸 [.com](https://www.amazon.com/dp/B0F7XWWMJW?tag=capsuleradar-20) · 🇩🇪 [.de](https://www.amazon.de/dp/B0F7XWWMJW?tag=capsulerada03-21) · 🇬🇧 [.co.uk](https://www.amazon.co.uk/dp/B0F7XWWMJW?tag=capsulerada0d-21) · 🇮🇹 [.it](https://www.amazon.it/dp/B0F7XWWMJW?tag=capsulerada08-21) · 🇫🇷 [.fr](https://www.amazon.fr/dp/B0F7XWWMJW?tag=capsulerada0e-21) · 🇯🇵 [.co.jp](https://www.amazon.co.jp/dp/B0F7XWWMJW?tag=capsuleradar-22) · 🇨🇦 [.ca](https://www.amazon.ca/dp/B0F7XWWMJW?tag=capsulerada09-20) |
-| Sensirion SEN66 | 3,3 V ±5 %, I2C, viene con cable JST GH de 6 hilos — en distribuidores ([Mouser](https://www.mouser.es/c/?q=SEN66), [DigiKey](https://www.digikey.es/en/products/result?keywords=SEN66)); no está en Amazon |
-| 4 cables al header de 8 pines | 3V3, GND, SDA, SCL |
-| 3 tornillos M2×6 | Sujetan la placa al aro del bisel — 🇪🇸 [buscar en Amazon](https://www.amazon.es/s?k=tornillos+M2x6&tag=capsuleradar-21) · 🇺🇸 [.com](https://www.amazon.com/s?k=M2x6+machine+screws&tag=capsuleradar-20) |
-| [Carcasa AirRing](https://makerworld.com/en/models/3199590-airring-air-quality-monitor-mqtt) | Imprimible, 0,24 mm de capa, 2 paredes, 15% de relleno |
-| Cable USB-C | alimentación y flasheo |
+| Pieza                                                                                        | Notas                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+|----------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Waveshare ESP32-S3-Touch-AMOLED-1.75                                                         | SKU 31261 (las variantes -B y -G también sirven) — [tienda Waveshare](https://www.waveshare.com/esp32-s3-touch-amoled-1.75.htm) o la **-G** en Amazon: 🇪🇸 [.es](https://www.amazon.es/dp/B0F7XWWMJW?tag=capsuleradar-21) · 🇺🇸 [.com](https://www.amazon.com/dp/B0F7XWWMJW?tag=capsuleradar-20) · 🇩🇪 [.de](https://www.amazon.de/dp/B0F7XWWMJW?tag=capsulerada03-21) · 🇬🇧 [.co.uk](https://www.amazon.co.uk/dp/B0F7XWWMJW?tag=capsulerada0d-21) · 🇮🇹 [.it](https://www.amazon.it/dp/B0F7XWWMJW?tag=capsulerada08-21) · 🇫🇷 [.fr](https://www.amazon.fr/dp/B0F7XWWMJW?tag=capsulerada0e-21) · 🇯🇵 [.co.jp](https://www.amazon.co.jp/dp/B0F7XWWMJW?tag=capsuleradar-22) · 🇨🇦 [.ca](https://www.amazon.ca/dp/B0F7XWWMJW?tag=capsulerada09-20) |
+| Sensirion SEN66                                                                              | 3,3 V ±5 %, I2C, viene con cable JST GH de 6 hilos — en distribuidores ([Mouser](https://www.mouser.es/c/?q=SEN66), [DigiKey](https://www.digikey.es/en/products/result?keywords=SEN66)); no está en Amazon                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| 4 cables al header de 8 pines                                                                | 3V3, GND, SDA, SCL                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| 3 tornillos M2×6                                                                             | Sujetan la placa al aro del bisel — 🇪🇸 [buscar en Amazon](https://www.amazon.es/s?k=tornillos+M2x6&tag=capsuleradar-21) · 🇺🇸 [.com](https://www.amazon.com/s?k=M2x6+machine+screws&tag=capsuleradar-20)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| [Carcasa AirRing](https://makerworld.com/en/models/3199590-airring-air-quality-monitor-mqtt) | Imprimible, 0,24 mm de capa, 2 paredes, 15% de relleno                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Cable USB-C                                                                                  | alimentación y flasheo                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 <sub>Los enlaces de Amazon son de afiliado; como Afiliado de Amazon, obtengo ingresos por las compras adscritas.</sub>
 
@@ -67,16 +68,17 @@ sensor no compite con el táctil.
 
 Se cablea por la **etiqueta serigrafiada** del header, no por número de pin:
 
-| SEN66 | Cable | → | Etiqueta en la placa |
-|---|---|---|---|
-| 1 VDD | rojo | → | **3V3** (¡no VBUS, que son 5 V!) |
-| 2 GND | negro | → | **GND** |
-| 3 SDA | verde | → | **IO17** |
-| 4 SCL | amarillo | → | **IO18** |
+| SEN66 | Cable    | → | Etiqueta en la placa             |
+|-------|----------|---|----------------------------------|
+| 1 VDD | rojo     | → | **3V3** (¡no VBUS, que son 5 V!) |
+| 2 GND | negro    | → | **GND**                          |
+| 3 SDA | verde    | → | **IO17**                         |
+| 4 SCL | amarillo | → | **IO18**                         |
 
 Los cables azul y violeta (pines 5 y 6 del sensor) no se conectan. Ojo: el
 orden real del header es `IO18 IO17 IO16 RXD TXD 3V3 GND VBUS` y **no** coincide
-con la numeración 1..8 de la [referencia de hardware oficial](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75/blob/main/HARDWARE_REFERENCE.md).
+con la numeración 1..8 de
+la [referencia de hardware oficial](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75/blob/main/HARDWARE_REFERENCE.md).
 
 Si se cablea de otra forma, no hace falta tocar nada a ciegas: al arrancar,
 si el sensor no contesta en esos pines, el firmware **barre los pares
@@ -119,8 +121,7 @@ actualizaciones OTA desde el navegador funcionan desde el primer flasheo.
 
 ## Primer arranque
 
-1. Sin red configurada, el aparato abre un punto de acceso abierto llamado
-   **`SEN66-XXXXXX`** (la pantalla lo indica).
+1. Sin red configurada, el aparato abre un punto de acceso abierto llamado **`SEN66-XXXXXX`** (la pantalla lo indica).
 2. Conectarse y abrir **http://192.168.4.1**.
 3. Rellenar WiFi y broker MQTT (`mqtt://192.168.1.10:1883`), guardar. El
    aparato se reinicia y se conecta.
@@ -221,10 +222,9 @@ en vivo, simplemente no se guarda.
 ## HomeKit (sin Home Assistant)
 
 Si en vez de HA quieres la app **Casa** de Apple y Siri, se hace con
-Homebridge y `homebridge-mqttthing`: mismo broker
-([docs/MQTT.md](docs/MQTT.md)), distinto oyente. Los accesorios listos para
-pegar y las trampas del montaje están en
-**[docs/HOMEBRIDGE.md](docs/HOMEBRIDGE.md)**.
+Homebridge y `homebridge-mqttthing`: mismo broker ([docs/MQTT.md](docs/MQTT.md)), distinto oyente. Los accesorios listos
+para
+pegar y las trampas del montaje están en **[docs/HOMEBRIDGE.md](docs/HOMEBRIDGE.md)**.
 
 En ese caso deja el **prefijo de descubrimiento vacío** en el panel del
 aparato: el autodescubrimiento solo lo entiende HA.
@@ -253,14 +253,14 @@ nada durante `screen_timeout_s` la pantalla se atenúa y muestra una **vista de
 reposo con las nueve magnitudes** a la vez; al tocar vuelve exactamente a la
 página donde estabas.
 
-| Página | Contenido |
-|---|---|
-| Resumen | Anillo semáforo con el peor de los contaminantes y qué métrica manda |
-| CO₂ | Valor grande, anillo 400–2400 ppm y gráfica de la última hora |
+| Página     | Contenido                                                                   |
+|------------|-----------------------------------------------------------------------------|
+| Resumen    | Anillo semáforo con el peor de los contaminantes y qué métrica manda        |
+| CO₂        | Valor grande, anillo 400–2400 ppm y gráfica de la última hora               |
 | Partículas | PM2.5 en grande con anillo y su curva al fondo; PM1.0 / PM4.0 / PM10 debajo |
-| Gases | Índices VOC y NOx en dos anillos |
-| Clima | Temperatura y humedad, y ambas curvas superpuestas con escala propia |
-| Ruido | Nivel en dB con anillo 30–90 y gráfica; ver la nota de calibración |
+| Gases      | Índices VOC y NOx en dos anillos                                            |
+| Clima      | Temperatura y humedad, y ambas curvas superpuestas con escala propia        |
+| Ruido      | Nivel en dB con anillo 30–90 y gráfica; ver la nota de calibración          |
 
 En AMOLED el negro es píxel apagado, así que el fondo negro no consume y el
 atenuado por inactividad ahorra de verdad.
@@ -269,13 +269,13 @@ atenuado por inactividad ahorra de verdad.
 
 Cinco niveles: **BUENO / ACEPTABLE / REGULAR / MALO / MUY MALO**.
 
-| Métrica | Fronteras |
-|---|---|
-| CO₂ (ppm) | 800 · 1000 · 1400 · 2000 |
-| PM1.0 y PM2.5 (µg/m³) | 10 · 20 · 25 · 50 |
-| PM4.0 y PM10 (µg/m³) | 20 · 40 · 50 · 100 |
-| Índice VOC | 150 · 250 · 400 · 450 |
-| Índice NOx | 20 · 150 · 300 · 400 |
+| Métrica               | Fronteras                |
+|-----------------------|--------------------------|
+| CO₂ (ppm)             | 800 · 1000 · 1400 · 2000 |
+| PM1.0 y PM2.5 (µg/m³) | 10 · 20 · 25 · 50        |
+| PM4.0 y PM10 (µg/m³)  | 20 · 40 · 50 · 100       |
+| Índice VOC            | 150 · 250 · 400 · 450    |
+| Índice NOx            | 20 · 150 · 300 · 400     |
 
 Temperatura y humedad no son contaminación: se clasifican por distancia al
 rango de confort (19–25 °C, 40–60 %RH) y **no entran en el semáforo global**.
@@ -310,8 +310,8 @@ Opciones útiles:
 ## Ajustes (panel web)
 
 Red y MQTT, nombre en HA, idioma, zona horaria y NTP, brillo normal y
-atenuado, tiempo hasta atenuar, segundos por página, páginas visibles
-(máscara de bits), ventana de las gráficas, corrección de temperatura,
+atenuado, tiempo hasta atenuar, segundos por página, páginas visibles (máscara de bits), ventana de las gráficas,
+corrección de temperatura,
 altitud, autocalibración del CO₂ y el **aviso sonoro**: activarlo, el umbral
 al que salta, el umbral al que se calla y el volumen.
 
@@ -366,8 +366,8 @@ puerta abierta.
   primeras horas los valores no significan gran cosa.
 - **La temperatura leerá alto**, porque el sensor está dentro de una carcasa
   junto a electrónica que calienta. Se compara con un termómetro de referencia
-  y se mete la diferencia en "Corrección de temperatura": el offset se programa
-  **dentro del SEN66**, así que corrige también la humedad relativa.
+  y se mete la diferencia en "Corrección de temperatura": el offset se programa **dentro del SEN66**, así que corrige
+  también la humedad relativa.
 
   Pero antes de aplicar nada, léete [Sobre medir el
   desvío](#sobre-medir-el-desvío): es fácil corregir de más.
@@ -391,10 +391,10 @@ micro y la ganancia del codec, y eso se mide, no se deduce. El desfase por
 defecto es **112 dB**, y sale de dos anclajes con una app de sonometro del
 movil pegada al aparato, promediando en energia una ventana de cada uno:
 
-| | referencia | monitor | desfase |
-|---|---|---|---|
-| ambiente | 54,6 dB | −57,8 dBFS | 112,4 |
-| musica | 64,2 dB | −48,1 dBFS | 112,2 |
+|          | referencia | monitor    | desfase |
+|----------|------------|------------|---------|
+| ambiente | 54,6 dB    | −57,8 dBFS | 112,4   |
+| musica   | 64,2 dB    | −48,1 dBFS | 112,2   |
 
 Dos decimas de diferencia en un rango de 10 dB: **es un desplazamiento
 constante, no una pendiente**, que es justo lo que un solo numero puede
@@ -410,8 +410,8 @@ patron mejor.
 
 **Lo que NO sirve para calibrar esto es otro medidor domestico de la casa.**
 Se intento contra un Qingping y no hay manera: en 1.983 muestras emparejadas la
-correlacion es de 0,583, y en la prueba final el monitor llego a −41,6 dBFS
-(26 dB sobre su suelo) mientras el Qingping seguia clavado en sus 36 dB estando
+correlacion es de 0,583, y en la prueba final el monitor llego a −41,6 dBFS (26 dB sobre su suelo) mientras el Qingping
+seguia clavado en sus 36 dB estando
 vivo. El CO2 y la temperatura se igualan en una habitacion; **el ruido no**,
 depende de donde este cada aparato. Sobre esa comparacion inservible se estimo
 antes un desfase de 102, que era falso.
@@ -448,18 +448,18 @@ con ventanas cortas salio que girando se media MENOS que parado, que es
 imposible; lo mandaba la variacion de la sala.
 
 **Segundo intento (09-09-2026), con cifra**: ocho ventanas de 45 s alternando
-ON y OFF, mirando el **minimo**, que es la estadistica que vale para un suelo
-(la media energetica la mandan los picos de la sala, no el aparato).
+ON y OFF, mirando el **minimo**, que es la estadistica que vale para un suelo (la media energetica la mandan los picos
+de la sala, no el aparato).
 
-| | minimos, dBFS | media | rango |
-|---|---|---|---|
-| ventilador ON | −68,0 −68,0 −68,4 −69,1 −69,3 | −68,6 | 1,3 |
-| ventilador OFF | −69,2 −69,6 −69,6 | **−69,5** | **0,4** |
+|                | minimos, dBFS                 | media     | rango   |
+|----------------|-------------------------------|-----------|---------|
+| ventilador ON  | −68,0 −68,0 −68,4 −69,1 −69,3 | −68,6     | 1,3     |
+| ventilador OFF | −69,2 −69,6 −69,6             | **−69,5** | **0,4** |
 
 **Los tres OFF caen por debajo de los cinco ON**, y ademas son mucho mas
 repetibles entre si — justo lo que se espera si al parar el ventilador queda
-solo el ruido propio del micro. Despejando, el ventilador solo esta en unos
-**36 dB SPL**: quince por debajo de lo que marca una habitacion normal.
+solo el ruido propio del micro. Despejando, el ventilador solo esta en unos **36 dB SPL**: quince por debajo de lo que
+marca una habitacion normal.
 
 **Conclusion: es real pero irrelevante**, no "inaudible por falta de metodo"
 como se cerro la primera vez. Con honestidad: la diferencia son 0,9 dB y los
@@ -517,12 +517,12 @@ de CO₂ que el Qingping y parecía un error claro. Con la noche entera se ve qu
 no es un desplazamiento sino **pendiente**:
 
 | CO₂ (Qingping) | SEN66 | diferencia |
-|---|---|---|
-| 451 | 407 | −44 |
-| 545 | 517 | −28 |
-| 645 | 627 | −18 |
-| 731 | 752 | +22 |
-| 811 | 836 | +24 |
+|----------------|-------|------------|
+| 451            | 407   | −44        |
+| 545            | 517   | −28        |
+| 645            | 627   | −18        |
+| 731            | 752   | +22        |
+| 811            | 836   | +24        |
 
 `SEN66 = 1,20 × Qingping − 138`, y **se cruzan en 675 ppm**. Ninguno de los dos
 está "mal": tienen ganancias distintas y coinciden en el punto de cruce. Con

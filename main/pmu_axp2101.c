@@ -26,26 +26,22 @@ static i2c_master_dev_handle_t s_dev;
 static pmu_status_t s_cache;
 static int64_t s_cache_us;
 
-static esp_err_t rd(uint8_t reg, uint8_t *val)
-{
+static esp_err_t rd(uint8_t reg, uint8_t *val) {
     return i2c_master_transmit_receive(s_dev, &reg, 1, val, 1, 100);
 }
 
-static esp_err_t wr(uint8_t reg, uint8_t val)
-{
+static esp_err_t wr(uint8_t reg, uint8_t val) {
     const uint8_t buf[2] = {reg, val};
     return i2c_master_transmit(s_dev, buf, 2, 100);
 }
 
-static esp_err_t set_bit(uint8_t reg, int bit)
-{
+static esp_err_t set_bit(uint8_t reg, int bit) {
     uint8_t v;
     ESP_RETURN_ON_ERROR(rd(reg, &v), TAG, "rd %02x", reg);
     return wr(reg, (uint8_t)(v | (1u << bit)));
 }
 
-esp_err_t pmu_init(i2c_master_bus_handle_t bus)
-{
+esp_err_t pmu_init(i2c_master_bus_handle_t bus) {
     const i2c_device_config_t cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = AXP_ADDR,
@@ -63,17 +59,16 @@ esp_err_t pmu_init(i2c_master_bus_handle_t bus)
 
     // Solo encendemos lo necesario para medir. NO tocamos raíles: BLDO1
     // alimenta el AMOLED y apagarlo deja la pantalla negra sin error.
-    set_bit(REG_BAT_DET_CTRL, 0);      // deteccion de bateria
-    set_bit(REG_ADC_CHANNEL_CTRL, 0);  // ADC de tension de bateria
-    set_bit(REG_GAUGE_WDT_CTRL, 3);    // medidor de carga (el % de 0xA4)
+    set_bit(REG_BAT_DET_CTRL, 0); // deteccion de bateria
+    set_bit(REG_ADC_CHANNEL_CTRL, 0); // ADC de tension de bateria
+    set_bit(REG_GAUGE_WDT_CTRL, 3); // medidor de carga (el % de 0xA4)
     s_cache_us = 0;
     return ESP_OK;
 }
 
 bool pmu_available(void) { return s_dev != NULL; }
 
-esp_err_t pmu_charge_limits(uint16_t *input_ma, uint16_t *charge_ma)
-{
+esp_err_t pmu_charge_limits(uint16_t *input_ma, uint16_t *charge_ma) {
     if (!s_dev) return ESP_ERR_INVALID_STATE;
 
     // Tablas del AXP2101 (via XPowersLib, que es lo que usa Waveshare).
@@ -94,13 +89,15 @@ esp_err_t pmu_charge_limits(uint16_t *input_ma, uint16_t *charge_ma)
     return ESP_OK;
 }
 
-esp_err_t pmu_set_charge_current(uint16_t ma)
-{
+esp_err_t pmu_set_charge_current(uint16_t ma) {
     if (!s_dev) return ESP_ERR_INVALID_STATE;
 
     // Mismos escalones que la tabla de lectura; buscamos el mayor que no
     // pase de lo pedido, nunca por encima.
-    static const struct { uint8_t code; uint16_t ma; } tabla[] = {
+    static const struct {
+        uint8_t code;
+        uint16_t ma;
+    } tabla[] = {
         {4, 100}, {5, 125}, {6, 150}, {7, 175}, {8, 200}, {9, 300},
         {10, 400}, {11, 500}, {12, 600}, {13, 700}, {14, 800}, {15, 900},
         {16, 1000},
@@ -108,7 +105,10 @@ esp_err_t pmu_set_charge_current(uint16_t ma)
     uint8_t code = tabla[0].code;
     uint16_t elegido = tabla[0].ma;
     for (size_t i = 0; i < sizeof(tabla) / sizeof(tabla[0]); i++) {
-        if (tabla[i].ma <= ma) { code = tabla[i].code; elegido = tabla[i].ma; }
+        if (tabla[i].ma <= ma) {
+            code = tabla[i].code;
+            elegido = tabla[i].ma;
+        }
     }
 
     uint8_t v = 0;
@@ -118,8 +118,7 @@ esp_err_t pmu_set_charge_current(uint16_t ma)
     return ESP_OK;
 }
 
-esp_err_t pmu_read(pmu_status_t *out)
-{
+esp_err_t pmu_read(pmu_status_t *out) {
     if (!s_dev) return ESP_ERR_INVALID_STATE;
 
     const int64_t now = esp_timer_get_time();
@@ -143,7 +142,7 @@ esp_err_t pmu_read(pmu_status_t *out)
     s.percent = -1;
 
     if (s.present) {
-        if (rd(REG_BAT_PERCENT, &pct) == ESP_OK && pct <= 100) s.percent = (int8_t)pct;
+        if (rd(REG_BAT_PERCENT, &pct) == ESP_OK && pct <= 100) s.percent = (int8_t) pct;
         if (rd(REG_ADC_DATA0, &vh) == ESP_OK && rd(REG_ADC_DATA0 + 1, &vl) == ESP_OK) {
             s.millivolts = (uint16_t)(((vh & 0x1F) << 8) | vl);
         }

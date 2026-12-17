@@ -26,28 +26,27 @@ static char s_dev_id[24] = "sen66";
 static char s_ap_ssid[24] = "SEN66-setup";
 static int s_fails;
 static bool s_portal_up;
+
 static void (*s_time_cb)(void);
+
 static esp_netif_t *s_sta_netif;
 static esp_netif_t *s_ap_netif;
 static esp_timer_handle_t s_retry_timer;
 
 static void start_portal(void);
 
-static void retry_connect_cb(void *arg)
-{
-    (void)arg;
+static void retry_connect_cb(void *arg) {
+    (void) arg;
     esp_wifi_connect();
 }
 
-static void on_time_sync(struct timeval *tv)
-{
-    (void)tv;
+static void on_time_sync(struct timeval *tv) {
+    (void) tv;
     ESP_LOGI(TAG, "hora sincronizada por SNTP");
     if (s_time_cb) s_time_cb();
 }
 
-static void start_sntp(void)
-{
+static void start_sntp(void) {
     static bool started;
     if (started) return;
     esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG(settings_get()->ntp);
@@ -56,9 +55,9 @@ static void start_sntp(void)
     if (esp_netif_sntp_init(&cfg) == ESP_OK) started = true;
 }
 
-static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
-{
-    (void)arg; (void)data;
+static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
+    (void) arg;
+    (void) data;
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         s_state = NET_CONNECTING;
         esp_wifi_connect();
@@ -75,9 +74,9 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         int wait_ms = 500 * (s_fails < 20 ? s_fails : 20);
         if (wait_ms > 10000) wait_ms = 10000;
         esp_timer_stop(s_retry_timer);
-        esp_timer_start_once(s_retry_timer, (uint64_t)wait_ms * 1000);
+        esp_timer_start_once(s_retry_timer, (uint64_t) wait_ms * 1000);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        const ip_event_got_ip_t *e = (const ip_event_got_ip_t *)data;
+        const ip_event_got_ip_t *e = (const ip_event_got_ip_t *) data;
         snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&e->ip_info.ip));
         s_fails = 0;
         s_state = NET_CONNECTED;
@@ -86,8 +85,7 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
-esp_err_t net_init(void)
-{
+esp_err_t net_init(void) {
     ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif");
     ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "event loop");
     s_sta_netif = esp_netif_create_default_wifi_sta();
@@ -118,13 +116,12 @@ esp_err_t net_init(void)
 // Punto de acceso abierto solo para configurar; el servidor web responde en
 // 192.168.4.1. No lleva contrasena a proposito: no da salida a internet y
 // solo esta activo mientras no haya una red configurada que funcione.
-static void start_portal(void)
-{
+static void start_portal(void) {
     if (s_portal_up) return;
     if (!s_ap_netif) s_ap_netif = esp_netif_create_default_wifi_ap();
 
     wifi_config_t ap = {0};
-    strlcpy((char *)ap.ap.ssid, s_ap_ssid, sizeof(ap.ap.ssid));
+    strlcpy((char *) ap.ap.ssid, s_ap_ssid, sizeof(ap.ap.ssid));
     ap.ap.ssid_len = strlen(s_ap_ssid);
     ap.ap.channel = 1;
     ap.ap.max_connection = 3;
@@ -135,7 +132,8 @@ static void start_portal(void)
     wifi_mode_t mode = WIFI_MODE_NULL;
     esp_wifi_get_mode(&mode);
     const wifi_mode_t want = (mode == WIFI_MODE_STA || mode == WIFI_MODE_APSTA)
-                             ? WIFI_MODE_APSTA : WIFI_MODE_AP;
+                                 ? WIFI_MODE_APSTA
+                                 : WIFI_MODE_AP;
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_set_mode(want));
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_set_config(WIFI_IF_AP, &ap));
 
@@ -153,8 +151,7 @@ static void start_portal(void)
              s_ap_ssid);
 }
 
-esp_err_t net_start(void)
-{
+esp_err_t net_start(void) {
     const settings_t *cfg = settings_get();
 
     if (cfg->wifi_ssid[0] == '\0') {
@@ -164,8 +161,8 @@ esp_err_t net_start(void)
     }
 
     wifi_config_t sta = {0};
-    strlcpy((char *)sta.sta.ssid, cfg->wifi_ssid, sizeof(sta.sta.ssid));
-    strlcpy((char *)sta.sta.password, cfg->wifi_pass, sizeof(sta.sta.password));
+    strlcpy((char *) sta.sta.ssid, cfg->wifi_ssid, sizeof(sta.sta.ssid));
+    strlcpy((char *) sta.sta.password, cfg->wifi_pass, sizeof(sta.sta.password));
     sta.sta.threshold.authmode = cfg->wifi_pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
 
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "modo sta");
@@ -183,15 +180,13 @@ const char *net_ip(void) { return s_ip; }
 const char *net_device_id(void) { return s_dev_id; }
 const char *net_ap_ssid(void) { return s_ap_ssid; }
 
-int net_rssi(void)
-{
+int net_rssi(void) {
     wifi_ap_record_t ap;
     if (s_state == NET_CONNECTED && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) return ap.rssi;
     return 0;
 }
 
-void net_set_power_save(bool enabled)
-{
+void net_set_power_save(bool enabled) {
     esp_wifi_set_ps(enabled ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
     ESP_LOGI(TAG, "ahorro de radio %s", enabled ? "activado" : "desactivado");
 }

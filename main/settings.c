@@ -16,8 +16,7 @@ static const char *TAG = "settings";
 
 static settings_t s_cfg;
 
-void settings_defaults(settings_t *s)
-{
+void settings_defaults(settings_t *s) {
     memset(s, 0, sizeof(*s));
     strcpy(s->mqtt_prefix, "homeassistant");
     strcpy(s->device_name, "Monitor SEN66");
@@ -26,7 +25,7 @@ void settings_defaults(settings_t *s)
     strcpy(s->ntp, "pool.ntp.org");
     s->brightness = 180;
     s->night_brightness = 20;
-    s->screen_timeout_s = 0;      // por defecto siempre encendida: es un monitor
+    s->screen_timeout_s = 0; // por defecto siempre encendida: es un monitor
     s->page_dwell_s = 12;
     s->pages_mask = (1 << SETTINGS_PAGES) - 1;
     s->chart_span_min = 60;
@@ -37,7 +36,7 @@ void settings_defaults(settings_t *s)
     s->alarm_co2_ppm = 1200;
     s->alarm_clear_ppm = 1000; // histeresis: no pita cada vez que roza el umbral
     s->alarm_volume = 60;
-    strcpy(s->lang, "es");
+    strcpy(s->lang, "en");
     // Medido (09-09-2026), no supuesto: dos anclajes separados 10 dB contra
     // una app de sonometro del movil dieron 112,4 y 112,2. Que las dos cifras
     // coincidan es lo que importa: el desvio es un desplazamiento constante,
@@ -48,8 +47,7 @@ void settings_defaults(settings_t *s)
     s->noise_offset_db = 112;
 }
 
-esp_err_t settings_load(void)
-{
+esp_err_t settings_load(void) {
     settings_defaults(&s_cfg);
 
     esp_err_t err = nvs_flash_init();
@@ -76,8 +74,8 @@ esp_err_t settings_load(void)
         nvs_get_blob(h, NVS_KEY, &tmp, &len) == ESP_OK && len <= sizeof(tmp)) {
         if (len < sizeof(tmp)) {
             ESP_LOGI(TAG, "configuracion de una version anterior (%u de %u bytes):"
-                          " los campos nuevos quedan por defecto",
-                     (unsigned)len, (unsigned)sizeof(tmp));
+                     " los campos nuevos quedan por defecto",
+                     (unsigned) len, (unsigned) sizeof(tmp));
             // La pagina de ruido es nueva. Quien tenia TODAS las paginas
             // activas (mascara 31, las cinco de entonces) las quiere todas,
             // asi que se le anade; quien habia quitado alguna se respeta.
@@ -93,8 +91,7 @@ esp_err_t settings_load(void)
     return ESP_OK;
 }
 
-esp_err_t settings_save(void)
-{
+esp_err_t settings_save(void) {
     nvs_handle_t h;
     ESP_RETURN_ON_ERROR(nvs_open(NVS_NS, NVS_READWRITE, &h), TAG, "open");
     esp_err_t err = nvs_set_blob(h, NVS_KEY, &s_cfg, sizeof(s_cfg));
@@ -109,8 +106,7 @@ settings_t *settings_get(void) { return &s_cfg; }
 
 #define NVS_KEY_VOC "voc_state"
 
-esp_err_t settings_save_voc_state(const void *state, size_t len)
-{
+esp_err_t settings_save_voc_state(const void *state, size_t len) {
     nvs_handle_t h;
     ESP_RETURN_ON_ERROR(nvs_open(NVS_NS, NVS_READWRITE, &h), TAG, "open");
     esp_err_t err = nvs_set_blob(h, NVS_KEY_VOC, state, len);
@@ -119,8 +115,7 @@ esp_err_t settings_save_voc_state(const void *state, size_t len)
     return err;
 }
 
-esp_err_t settings_load_voc_state(void *state, size_t len)
-{
+esp_err_t settings_load_voc_state(void *state, size_t len) {
     nvs_handle_t h;
     ESP_RETURN_ON_ERROR(nvs_open(NVS_NS, NVS_READONLY, &h), TAG, "open");
     size_t got = len;
