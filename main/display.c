@@ -1,7 +1,14 @@
+
 #include "display.h"
 #include "board.h"
 
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+
 #include "driver/gpio.h"
+#include "driver/spi_master.h"
+
 #include "esp_attr.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
@@ -12,152 +19,459 @@
 #include "esp_lcd_touch_cst9217.h"
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
+
 #include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 
 static const char *TAG = "display";
 
-#define LCD_CMD_BRIGHTNESS 0x51 // write display brightness (MIPI DCS)
+#define LCD_CMD_BRIGHTNESS       0x51
+
+#define LCD_GRAM_SIZE            480
+#define LCD_CLEAR_STRIPE_HEIGHT  24
+
+#define LVGL_BUFFER_MIN_ROWS     40
+#define LVGL_BUFFER_MAX_ROWS     185
+#define LVGL_BUFFER_RESERVE      (56U * 1024U)
+#define LVGL_BUFFER_MIN_RESERVE  (4U * 1024U)
+
+#define PANEL_DMA_TIMEOUT_MS     2000
 
 static lv_display_t *s_disp;
-static i2c_master_bus_handle_t s_i2c_bus;
-static esp_lcd_panel_io_handle_t s_panel_io;
-static esp_lcd_panel_handle_t s_panel;
-static bool s_disp_on = true;
-
-// ----------------------------------------------------------------- tactil
-// Sustituto de lvgl_port_add_touch(): hace exactamente lo mismo salvo en una
-// cosa, la lectura NO aborta. esp_lvgl_port envuelve esp_lcd_touch_read_data()
-// en ESP_ERROR_CHECK, y una respuesta invalida esporadica del CST9217 -vista
-// justo al arrancar la radio WiFi- reiniciaba el aparato entero. El error era
-// 0x108 (ESP_ERR_INVALID_RESPONSE), que en el driver solo sale cuando el byte
-// de confirmacion no es 0xAB: el I2C llego a leer. Un NACK de verdad se
-// reintenta 5 veces y sale como ESP_FAIL; aqui se toleran los dos. Si alguien
-// activa el rollback OTA (aqui no lo esta), ese panic en el primer arranque
-// descartaria ademas la imagen nueva.
-// Un fallo de lectura del tactil significa "no hay toque", no "muere".
-// (Upstream: esp-bsp #700; el arreglo de 2.7.2 solo cubre el caso del encoder.)
 static lv_indev_t *s_touch_indev;
 
-static void IRAM_ATTR touch_isr_cb(esp_lcd_touch_handle_t tp) {
-    (void) tp;
-    lvgl_port_task_wake(LVGL_PORT_EVENT_TOUCH, s_touch_indev);
+static i2c_master_bus_handle_t s_i2c_bus;
+static esp_lcd_panel_io_handle_t s_touch_io;
+static esp_lcd_touch_handle_t s_touch;
+
+static esp_lcd_panel_io_handle_t s_panel_io;
+static esp_lcd_panel_handle_t s_panel;
+
+/*
+ * Буфер очистки GRAM.
+ *
+ * Обычно освобождается непосредственно после синхронизации DMA.
+ * Если синхронизация завершилась ошибкой, сохраняем указатель до удаления
+ * panel IO, чтобы не освободить память, которая ещё может использоваться DMA.
+ */
+static void *s_pending_dma_buffer;
+
+static bool s_spi_bus_initialized;
+static bool s_lvgl_initialized;
+static bool s_display_ready;
+static bool s_display_on;
+
+// -----------------------------------------------------------------------------
+// LVGL touch input
+// -----------------------------------------------------------------------------
+
+static void IRAM_ATTR touch_isr_cb(esp_lcd_touch_handle_t tp)
+{
+    (void)tp;
+
+    lv_indev_t *indev = s_touch_indev;
+    if (indev != NULL) {
+        lvgl_port_task_wake(LVGL_PORT_EVENT_TOUCH, indev);
+    }
 }
 
-static void touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data) {
-    esp_lcd_touch_handle_t tp = lv_indev_get_driver_data(indev);
-    esp_lcd_touch_point_data_t pts[CONFIG_ESP_LCD_TOUCH_MAX_POINTS] = {0};
-    uint8_t cnt = 0;
+static void touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    if (indev == NULL || data == NULL) {
+        return;
+    }
 
-    if (esp_lcd_touch_read_data(tp) != ESP_OK ||
-        esp_lcd_touch_get_data(tp, pts, &cnt, CONFIG_ESP_LCD_TOUCH_MAX_POINTS) != ESP_OK) {
-        // Se anota, pero sin inundar el log si el bus tiene un mal dia.
-        static unsigned fails;
-        if ((++fails & 0x3F) == 1) ESP_LOGW(TAG, "lectura del tactil fallida (x%u)", fails);
+    esp_lcd_touch_handle_t touch = lv_indev_get_driver_data(indev);
+
+    if (touch == NULL) {
         data->state = LV_INDEV_STATE_RELEASED;
         return;
     }
-    if (cnt > 0) {
-        data->point.x = pts[0].x;
-        data->point.y = pts[0].y;
+
+    esp_lcd_touch_point_data_t points[CONFIG_ESP_LCD_TOUCH_MAX_POINTS] = {0};
+    uint8_t count = 0;
+
+    esp_err_t err = esp_lcd_touch_read_data(touch);
+
+    if (err == ESP_OK) {
+        err = esp_lcd_touch_get_data(
+            touch,
+            points,
+            &count,
+            CONFIG_ESP_LCD_TOUCH_MAX_POINTS
+        );
+    }
+
+    if (err != ESP_OK) {
+        /*
+         * Единичный сбой чтения CST9217 не должен приводить к перезагрузке
+         * устройства. В таком случае считаем, что касания нет.
+         */
+        static unsigned int failures;
+
+        failures++;
+
+        if ((failures & 0x3FU) == 1U) {
+            ESP_LOGW(TAG, "Touch read failed (count=%u): %s",
+                     failures, esp_err_to_name(err));
+        }
+
+        data->state = LV_INDEV_STATE_RELEASED;
+        return;
+    }
+
+    if (count > CONFIG_ESP_LCD_TOUCH_MAX_POINTS) {
+        count = CONFIG_ESP_LCD_TOUCH_MAX_POINTS;
+    }
+
+    if (count > 0) {
+        data->point.x = points[0].x;
+        data->point.y = points[0].y;
         data->state = LV_INDEV_STATE_PRESSED;
     } else {
         data->state = LV_INDEV_STATE_RELEASED;
     }
 }
 
-static esp_err_t touch_attach(lv_display_t *disp, esp_lcd_touch_handle_t touch) {
-    const bool has_int = (BOARD_TOUCH_PIN_INT != GPIO_NUM_NC);
+static esp_err_t touch_attach(lv_display_t *display,
+                              esp_lcd_touch_handle_t touch)
+{
+    if (display == NULL || touch == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
 
-    lvgl_port_lock(0);
+    const bool has_interrupt = (BOARD_TOUCH_PIN_INT != GPIO_NUM_NC);
+
+    if (!lvgl_port_lock(1000)) {
+        return ESP_ERR_TIMEOUT;
+    }
+
     s_touch_indev = lv_indev_create();
-    if (s_touch_indev) {
+
+    if (s_touch_indev != NULL) {
         lv_indev_set_type(s_touch_indev, LV_INDEV_TYPE_POINTER);
-        // Con INT, LVGL solo lee cuando la ISR despierta a la tarea (igual
-        // que hace el port); sin INT, sondea a su ritmo.
-        if (has_int) lv_indev_set_mode(s_touch_indev, LV_INDEV_MODE_EVENT);
+
+        /*
+         * При наличии INT используем событийный режим:
+         * LVGL опрашивает touch после пробуждения из ISR.
+         *
+         * Без INT оставляем стандартный polling.
+         */
+        if (has_interrupt) {
+            lv_indev_set_mode(s_touch_indev, LV_INDEV_MODE_EVENT);
+        }
+
         lv_indev_set_read_cb(s_touch_indev, touch_read_cb);
-        lv_indev_set_disp(s_touch_indev, disp);
+        lv_indev_set_disp(s_touch_indev, display);
         lv_indev_set_driver_data(s_touch_indev, touch);
     }
-    lvgl_port_unlock();
-    ESP_RETURN_ON_FALSE(s_touch_indev, ESP_ERR_NO_MEM, TAG, "indev tactil");
 
-    // La ISR se registra DESPUES de crear el indev: asi nunca despierta a la
-    // tarea con un puntero nulo.
-    if (has_int) {
-        ESP_RETURN_ON_ERROR(esp_lcd_touch_register_interrupt_callback(touch, touch_isr_cb),
-                            TAG, "isr tactil");
+    lvgl_port_unlock();
+
+    if (s_touch_indev == NULL) {
+        return ESP_ERR_NO_MEM;
     }
+
+    /*
+     * Обработчик прерывания регистрируется только после создания indev.
+     * Поэтому ISR не сможет передать LVGL нулевой или ещё не созданный handle.
+     */
+    if (has_interrupt) {
+        esp_err_t err = esp_lcd_touch_register_interrupt_callback(
+            touch,
+            touch_isr_cb
+        );
+
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to register touch interrupt: %s",
+                     esp_err_to_name(err));
+            return err;
+        }
+    }
+
     return ESP_OK;
 }
 
-// Los AMOLED QSPI (CO5300) exigen ventanas de volcado alineadas a 2 px; con
-// bordes impares el panel pinta basura (lineas verdes) en los limites del
-// area. Redondeamos toda area invalidada a inicio par / fin impar.
-static void round_area_cb(lv_event_t *e) {
-    lv_area_t *a = lv_event_get_param(e);
-    a->x1 &= ~1;
-    a->y1 &= ~1;
-    a->x2 |= 1;
-    a->y2 |= 1;
-}
+// -----------------------------------------------------------------------------
+// Display area alignment
+// -----------------------------------------------------------------------------
 
-// La GRAM del panel es mayor que los 466 px visibles y las zonas que LVGL
-// nunca pinta muestran basura. set_gap no cubre todas las combinaciones con
-// rotacion: barremos toda la GRAM a negro una vez (en AMOLED negro = pixel
-// apagado, asi que no vuelve a verse).
-static void panel_clear_gram(esp_lcd_panel_handle_t panel) {
-    const int gram = 480, stripe = 24;
-    uint8_t *black = heap_caps_calloc(1, gram * stripe * 2,
-                                      MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    if (!black) return;
-    for (int y = 0; y < gram; y += stripe) {
-        esp_lcd_panel_draw_bitmap(panel, 0, y, gram, y + stripe, black);
+static void round_area_cb(lv_event_t *event)
+{
+    if (event == NULL) {
+        return;
     }
-    vTaskDelay(pdMS_TO_TICKS(100)); // las transferencias van por DMA en cola
-    free(black);
+
+    lv_area_t *area = lv_event_get_param(event);
+
+    if (area == NULL) {
+        return;
+    }
+
+    /*
+     * CO5300 QSPI требует выравнивания границ окна по 2 пикселям.
+     *
+     * Начало округляем вниз до чётной координаты,
+     * конец — вверх до нечётной.
+     *
+     * После округления обязательно ограничиваем область реальным
+     * разрешением дисплея 466x466.
+     */
+
+    if (area->x1 < 0) {
+        area->x1 = 0;
+    }
+
+    if (area->y1 < 0) {
+        area->y1 = 0;
+    }
+
+    if (area->x2 >= BOARD_LCD_H_RES) {
+        area->x2 = BOARD_LCD_H_RES - 1;
+    }
+
+    if (area->y2 >= BOARD_LCD_V_RES) {
+        area->y2 = BOARD_LCD_V_RES - 1;
+    }
+
+    area->x1 &= ~1;
+    area->y1 &= ~1;
+
+    area->x2 |= 1;
+    area->y2 |= 1;
+
+    if (area->x2 >= BOARD_LCD_H_RES) {
+        area->x2 = BOARD_LCD_H_RES - 1;
+    }
+
+    if (area->y2 >= BOARD_LCD_V_RES) {
+        area->y2 = BOARD_LCD_V_RES - 1;
+    }
 }
 
-static esp_err_t panel_init(esp_lcd_panel_handle_t *out_panel) {
+// -----------------------------------------------------------------------------
+// Panel GRAM initialization
+// -----------------------------------------------------------------------------
+
+static esp_err_t panel_clear_gram(void)
+{
+    if (s_panel == NULL || s_panel_io == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    const size_t stripe_bytes =
+        LCD_GRAM_SIZE *
+        LCD_CLEAR_STRIPE_HEIGHT *
+        sizeof(uint16_t);
+
+    uint16_t *black = heap_caps_calloc(
+        1,
+        stripe_bytes,
+        MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT
+    );
+
+    if (black == NULL) {
+        ESP_LOGE(TAG, "Cannot allocate DMA buffer for panel initialization");
+        return ESP_ERR_NO_MEM;
+    }
+
+    esp_err_t draw_err = ESP_OK;
+
+    /*
+     * Внутренняя GRAM CO5300 имеет размер 480x480.
+     * Видимая область экрана — 466x466.
+     *
+     * Очищаем всю GRAM, чтобы за пределами видимой области не оставалось
+     * случайных данных.
+     *
+     * draw_bitmap() ставит цветовые транзакции в очередь и возвращает
+     * управление до завершения DMA.
+     */
+    for (int y = 0; y < LCD_GRAM_SIZE; y += LCD_CLEAR_STRIPE_HEIGHT) {
+        draw_err = esp_lcd_panel_draw_bitmap(
+            s_panel,
+            0,
+            y,
+            LCD_GRAM_SIZE,
+            y + LCD_CLEAR_STRIPE_HEIGHT,
+            black
+        );
+
+        if (draw_err != ESP_OK) {
+            ESP_LOGE(TAG, "GRAM clear failed at row %d: %s",
+                     y, esp_err_to_name(draw_err));
+            break;
+        }
+    }
+
+    /*
+     * Синхронный барьер.
+     *
+     * ESP-IDF гарантирует, что tx_param() дождётся завершения ранее
+     * поставленных в очередь цветовых транзакций.
+     *
+     * lcd_cmd == -1 означает отсутствие дополнительной команды.
+     * Это позволяет дождаться DMA без отправки посторонней команды
+     * контроллеру дисплея.
+     */
+    esp_err_t sync_err = esp_lcd_panel_io_tx_param(
+        s_panel_io,
+        -1,
+        NULL,
+        0
+    );
+
+    if (sync_err != ESP_OK) {
+        ESP_LOGE(TAG, "GRAM DMA synchronization failed: %s",
+                 esp_err_to_name(sync_err));
+
+        /*
+         * Не освобождаем буфер: если синхронизация не удалась,
+         * нельзя гарантировать, что DMA больше не использует эту память.
+         *
+         * Освободим его после удаления panel IO в rollback.
+         */
+        s_pending_dma_buffer = black;
+
+        return sync_err;
+    }
+
+    free(black);
+
+    return draw_err;
+}
+
+// -----------------------------------------------------------------------------
+// Panel initialization
+// -----------------------------------------------------------------------------
+
+static esp_err_t panel_init(void)
+{
     const spi_bus_config_t bus_cfg = CO5300_PANEL_BUS_QSPI_CONFIG(
         BOARD_LCD_PIN_PCLK,
-        BOARD_LCD_PIN_DATA0, BOARD_LCD_PIN_DATA1,
-        BOARD_LCD_PIN_DATA2, BOARD_LCD_PIN_DATA3,
-        BOARD_LCD_H_RES * BOARD_LCD_V_RES * 2);
-    ESP_RETURN_ON_ERROR(spi_bus_initialize(BOARD_LCD_QSPI_HOST, &bus_cfg, SPI_DMA_CH_AUTO),
-                        TAG, "spi bus");
+        BOARD_LCD_PIN_DATA0,
+        BOARD_LCD_PIN_DATA1,
+        BOARD_LCD_PIN_DATA2,
+        BOARD_LCD_PIN_DATA3,
+        BOARD_LCD_H_RES * BOARD_LCD_V_RES * 2
+    );
+
+    esp_err_t err = spi_bus_initialize(
+        BOARD_LCD_QSPI_HOST,
+        &bus_cfg,
+        SPI_DMA_CH_AUTO
+    );
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "SPI bus initialization failed: %s",
+                 esp_err_to_name(err));
+        return err;
+    }
+
+    s_spi_bus_initialized = true;
 
     esp_lcd_panel_io_spi_config_t io_cfg =
-            CO5300_PANEL_IO_QSPI_CONFIG(BOARD_LCD_PIN_CS, NULL, NULL);
-    io_cfg.pclk_hz = 80 * 1000 * 1000; // el macro trae 40; el panel aguanta 80
-    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t) BOARD_LCD_QSPI_HOST,
-                                                 &io_cfg, &s_panel_io),
-                        TAG, "panel io");
+        CO5300_PANEL_IO_QSPI_CONFIG(
+            BOARD_LCD_PIN_CS,
+            NULL,
+            NULL
+        );
+
+    /*
+     * Макрос драйвера задаёт частоту 40 MHz.
+     * Для используемого CO5300 устанавливаем 80 MHz.
+     */
+    io_cfg.pclk_hz = 80 * 1000 * 1000;
+
+    err = esp_lcd_new_panel_io_spi(
+        (esp_lcd_spi_bus_handle_t)BOARD_LCD_QSPI_HOST,
+        &io_cfg,
+        &s_panel_io
+    );
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Panel IO initialization failed: %s",
+                 esp_err_to_name(err));
+        return err;
+    }
 
     co5300_vendor_config_t vendor_cfg = {
-        .flags = {.use_qspi_interface = 1},
+        .flags = {
+            .use_qspi_interface = 1,
+        },
     };
+
     const esp_lcd_panel_dev_config_t panel_cfg = {
         .reset_gpio_num = BOARD_LCD_PIN_RST,
         .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
         .bits_per_pixel = 16,
         .vendor_config = &vendor_cfg,
     };
-    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_co5300(s_panel_io, &panel_cfg, out_panel),
-                        TAG, "new panel");
 
-    ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(*out_panel), TAG, "reset");
-    ESP_RETURN_ON_ERROR(esp_lcd_panel_init(*out_panel), TAG, "init");
-    // La rotacion (MADCTL) la aplica esp_lvgl_port via disp_cfg.rotation;
-    // llamarla aqui no sirve, el port la sobreescribe al anadir el display.
-    panel_clear_gram(*out_panel);
-    ESP_RETURN_ON_ERROR(esp_lcd_panel_set_gap(*out_panel, 0, 0), TAG, "gap");
-    ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(*out_panel, true), TAG, "disp on");
+    err = esp_lcd_new_panel_co5300(
+        s_panel_io,
+        &panel_cfg,
+        &s_panel
+    );
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "CO5300 panel creation failed: %s",
+                 esp_err_to_name(err));
+        return err;
+    }
+
+    err = esp_lcd_panel_reset(s_panel);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Panel reset failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    err = esp_lcd_panel_init(s_panel);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Panel initialization failed: %s",
+                 esp_err_to_name(err));
+        return err;
+    }
+
+    err = panel_clear_gram();
+
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    err = esp_lcd_panel_set_gap(s_panel, 0, 0);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Panel gap configuration failed: %s",
+                 esp_err_to_name(err));
+        return err;
+    }
+
+    /*
+     * Поворот дисплея задаётся через lvgl_port_display_cfg_t.
+     * Вызывать swap_xy/mirror здесь не нужно: LVGL port применит
+     * конфигурацию при добавлении display.
+     */
+    err = esp_lcd_panel_disp_on_off(s_panel, true);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Panel display-on failed: %s",
+                 esp_err_to_name(err));
+        return err;
+    }
+
+    s_display_on = true;
+
     return ESP_OK;
 }
 
-static esp_err_t touch_init(esp_lcd_touch_handle_t *out_touch) {
+// -----------------------------------------------------------------------------
+// Touch initialization
+// -----------------------------------------------------------------------------
+
+static esp_err_t touch_init(void)
+{
     const i2c_master_bus_config_t i2c_cfg = {
         .i2c_port = BOARD_I2C_PORT,
         .sda_io_num = BOARD_I2C_PIN_SDA,
@@ -166,126 +480,497 @@ static esp_err_t touch_init(esp_lcd_touch_handle_t *out_touch) {
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,
     };
-    ESP_RETURN_ON_ERROR(i2c_new_master_bus(&i2c_cfg, &s_i2c_bus), TAG, "i2c bus");
 
-    esp_lcd_panel_io_handle_t tp_io;
-    esp_lcd_panel_io_i2c_config_t tp_io_cfg = ESP_LCD_TOUCH_IO_I2C_CST9217_CONFIG();
-    // El macro no rellena la frecuencia y la API I2C nueva la exige (si no,
-    // bootloop). Ver la chuleta de la placa.
-    tp_io_cfg.scl_speed_hz = 400000;
-    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_i2c(s_i2c_bus, &tp_io_cfg, &tp_io),
-                        TAG, "touch io");
+    esp_err_t err = i2c_new_master_bus(
+        &i2c_cfg,
+        &s_i2c_bus
+    );
 
-    const esp_lcd_touch_config_t tp_cfg = {
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Board I2C bus initialization failed: %s",
+                 esp_err_to_name(err));
+        return err;
+    }
+
+    esp_lcd_panel_io_i2c_config_t touch_io_cfg =
+        ESP_LCD_TOUCH_IO_I2C_CST9217_CONFIG();
+
+    /*
+     * Для нового I2C master driver скорость должна быть задана явно.
+     */
+    touch_io_cfg.scl_speed_hz = 400000;
+
+    err = esp_lcd_new_panel_io_i2c(
+        s_i2c_bus,
+        &touch_io_cfg,
+        &s_touch_io
+    );
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Touch I2C IO initialization failed: %s",
+                 esp_err_to_name(err));
+        return err;
+    }
+
+    const esp_lcd_touch_config_t touch_cfg = {
         .x_max = BOARD_LCD_H_RES,
         .y_max = BOARD_LCD_V_RES,
         .rst_gpio_num = BOARD_TOUCH_PIN_RST,
-        .int_gpio_num = BOARD_TOUCH_PIN_INT, // sin INT, leer por I2C puede colgar ~1s
-        .levels = {.reset = 0, .interrupt = 0},
-        // Misma tabla de angulos que el panel, pero sobre
-        // BOARD_TOUCH_ROTATION, que ya incluye el desfase de montaje.
+        .int_gpio_num = BOARD_TOUCH_PIN_INT,
+        .levels = {
+            .reset = 0,
+            .interrupt = 0,
+        },
         .flags = {
 #if BOARD_TOUCH_ROTATION == 90
-            .swap_xy = 1, .mirror_y = 1,
+            .swap_xy = 1,
+            .mirror_y = 1,
 #elif BOARD_TOUCH_ROTATION == 180
-            .mirror_x = 1, .mirror_y = 1,
+            .mirror_x = 1,
+            .mirror_y = 1,
 #elif BOARD_TOUCH_ROTATION == 270
-            .swap_xy = 1, .mirror_x = 1,
+            .swap_xy = 1,
+            .mirror_x = 1,
 #endif
         },
     };
-    return esp_lcd_touch_new_i2c_cst9217(tp_io, &tp_cfg, out_touch);
+
+    err = esp_lcd_touch_new_i2c_cst9217(
+        s_touch_io,
+        &touch_cfg,
+        &s_touch
+    );
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "CST9217 initialization failed: %s",
+                 esp_err_to_name(err));
+        return err;
+    }
+
+    return ESP_OK;
 }
 
-esp_err_t display_init(void) {
-    esp_lcd_panel_handle_t panel;
-    ESP_RETURN_ON_ERROR(panel_init(&panel), TAG, "panel");
+// -----------------------------------------------------------------------------
+// LVGL display buffer sizing
+// -----------------------------------------------------------------------------
 
-    esp_lcd_touch_handle_t touch;
-    ESP_RETURN_ON_ERROR(touch_init(&touch), TAG, "touch");
+static esp_err_t calculate_lvgl_buffer_rows(int *out_rows)
+{
+    if (out_rows == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    const size_t row_bytes =
+        BOARD_LCD_H_RES * sizeof(uint16_t);
+
+    const size_t min_buffer_bytes =
+        row_bytes * LVGL_BUFFER_MIN_ROWS;
+
+    const size_t largest =
+        heap_caps_get_largest_free_block(
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA
+        );
+
+    /*
+     * В обычном случае оставляем 56 KB свободной внутренней DMA-памяти
+     * для WiFi, MQTT, OTA и остальных компонентов.
+     *
+     * Если доступный блок меньше минимального буфера плюс этот резерв,
+     * оставляем небольшой резерв и используем доступную память.
+     *
+     * Не подменяем недостаточную память принудительным минимумом строк:
+     * это приводило к попытке выделить больше памяти, чем реально доступно.
+     */
+    size_t reserve = LVGL_BUFFER_RESERVE;
+
+    if (largest < min_buffer_bytes + reserve) {
+        reserve = LVGL_BUFFER_MIN_RESERVE;
+    }
+
+    if (largest <= reserve) {
+        ESP_LOGE(TAG, "Insufficient internal DMA memory: %u bytes",
+                 (unsigned)largest);
+        return ESP_ERR_NO_MEM;
+    }
+
+    const size_t usable = largest - reserve;
+    size_t rows = usable / row_bytes;
+
+    if (rows < LVGL_BUFFER_MIN_ROWS) {
+        ESP_LOGE(TAG,
+                 "Insufficient DMA memory for LVGL buffer: "
+                 "largest=%u bytes, required=%u bytes",
+                 (unsigned)largest,
+                 (unsigned)(min_buffer_bytes + reserve));
+
+        return ESP_ERR_NO_MEM;
+    }
+
+    if (rows > LVGL_BUFFER_MAX_ROWS) {
+        rows = LVGL_BUFFER_MAX_ROWS;
+    }
+
+    *out_rows = (int)rows;
+
+    ESP_LOGI(
+        TAG,
+        "DMA heap: largest=%u KB, LVGL buffer=%d rows (%u KB)",
+        (unsigned)(largest / 1024),
+        *out_rows,
+        (unsigned)(*out_rows * row_bytes / 1024)
+    );
+
+    return ESP_OK;
+}
+
+// -----------------------------------------------------------------------------
+// Partial initialization rollback
+// -----------------------------------------------------------------------------
+
+static void cleanup_partial(void)
+{
+    /*
+     * Удаляем вручную созданный LVGL indev.
+     * Он не был добавлен через lvgl_port_add_touch(), поэтому
+     * lvgl_port_remove_touch() здесь неприменим.
+     */
+    if (s_touch_indev != NULL && s_lvgl_initialized) {
+        if (lvgl_port_lock(1000)) {
+            lv_indev_delete(s_touch_indev);
+            s_touch_indev = NULL;
+            lvgl_port_unlock();
+        }
+    }
+
+    if (s_disp != NULL) {
+        esp_err_t err = lvgl_port_remove_disp(s_disp);
+
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Cannot remove LVGL display: %s",
+                     esp_err_to_name(err));
+        }
+
+        s_disp = NULL;
+    }
+
+    if (s_lvgl_initialized) {
+        esp_err_t err = lvgl_port_stop();
+
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+            ESP_LOGW(TAG, "Cannot stop LVGL port: %s",
+                     esp_err_to_name(err));
+        }
+
+        err = lvgl_port_deinit();
+
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Cannot deinitialize LVGL port: %s",
+                     esp_err_to_name(err));
+        }
+
+        s_lvgl_initialized = false;
+        s_touch_indev = NULL;
+    }
+
+    /*
+     * Touch driver должен быть удалён до его I2C panel IO,
+     * а panel IO — до удаления общей I2C-шины.
+     */
+    if (s_touch != NULL) {
+        esp_err_t err = esp_lcd_touch_del(s_touch);
+
+        if (err == ESP_OK) {
+            s_touch = NULL;
+        } else {
+            ESP_LOGW(TAG, "Cannot delete touch driver: %s",
+                     esp_err_to_name(err));
+        }
+    }
+
+    if (s_touch == NULL && s_touch_io != NULL) {
+        esp_err_t err = esp_lcd_panel_io_del(s_touch_io);
+
+        if (err == ESP_OK) {
+            s_touch_io = NULL;
+        } else {
+            ESP_LOGW(TAG, "Cannot delete touch IO: %s",
+                     esp_err_to_name(err));
+        }
+    }
+
+    if (s_touch == NULL && s_touch_io == NULL && s_i2c_bus != NULL) {
+        esp_err_t err = i2c_del_master_bus(s_i2c_bus);
+
+        if (err == ESP_OK) {
+            s_i2c_bus = NULL;
+        } else {
+            ESP_LOGW(TAG, "Cannot delete board I2C bus: %s",
+                     esp_err_to_name(err));
+        }
+    }
+
+    /*
+     * Удаляем panel до panel IO.
+     */
+    if (s_panel != NULL) {
+        esp_err_t err = esp_lcd_panel_del(s_panel);
+
+        if (err == ESP_OK) {
+            s_panel = NULL;
+            s_display_on = false;
+        } else {
+            ESP_LOGW(TAG, "Cannot delete LCD panel: %s",
+                     esp_err_to_name(err));
+        }
+    }
+
+    if (s_panel == NULL && s_panel_io != NULL) {
+        esp_err_t err = esp_lcd_panel_io_del(s_panel_io);
+
+        if (err == ESP_OK) {
+            s_panel_io = NULL;
+        } else {
+            ESP_LOGW(TAG, "Cannot delete panel IO: %s",
+                     esp_err_to_name(err));
+        }
+    }
+
+    /*
+     * Освобождаем отложенный DMA-буфер только после удаления panel IO:
+     * до этого момента нельзя гарантировать, что контроллер больше
+     * не обращается к памяти.
+     */
+    if (s_panel_io == NULL && s_pending_dma_buffer != NULL) {
+        free(s_pending_dma_buffer);
+        s_pending_dma_buffer = NULL;
+    }
+
+    if (s_panel == NULL &&
+        s_panel_io == NULL &&
+        s_spi_bus_initialized) {
+
+        esp_err_t err = spi_bus_free(BOARD_LCD_QSPI_HOST);
+
+        if (err == ESP_OK) {
+            s_spi_bus_initialized = false;
+        } else {
+            ESP_LOGW(TAG, "Cannot free LCD SPI bus: %s",
+                     esp_err_to_name(err));
+        }
+    }
+
+    s_display_ready = false;
+}
+
+// -----------------------------------------------------------------------------
+// Public API
+// -----------------------------------------------------------------------------
+
+esp_err_t display_init(void)
+{
+    if (s_display_ready) {
+        return ESP_OK;
+    }
+
+    /*
+     * Если предыдущая попытка инициализации не смогла полностью освободить
+     * ресурсы, не пытаемся повторно создавать те же устройства поверх них.
+     */
+    if (s_panel != NULL ||
+        s_panel_io != NULL ||
+        s_touch != NULL ||
+        s_touch_io != NULL ||
+        s_i2c_bus != NULL ||
+        s_spi_bus_initialized ||
+        s_lvgl_initialized) {
+
+        ESP_LOGE(TAG, "Display module contains resources from failed init");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    esp_err_t err;
+
+    err = panel_init();
+
+    if (err != ESP_OK) {
+        goto fail;
+    }
+
+    err = touch_init();
+
+    if (err != ESP_OK) {
+        goto fail;
+    }
 
     const lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
-    ESP_RETURN_ON_ERROR(lvgl_port_init(&port_cfg), TAG, "lvgl port");
 
-    // El buffer de volcado tiene que estar en RAM interna con DMA: el driver
-    // SPI rechaza color desde PSRAM (probado: transmit failed + watchdog).
-    // Cuanto mas grande, menos trozos por frame y menos tearing, pero el
-    // mayor bloque contiguo libre depende de lo que haya arrancado antes y
-    // varia entre proyectos y entre revisiones de IDF (aqui ~144 KB, no los
-    // ~192 KB de Hamlet). Lo dimensionamos con lo que hay de verdad en vez
-    // de con un numero fijo, que es como se llego a un bootloop.
-    const size_t largest =
-            heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-    // 56 KB de margen: con 144 KB contiguos salen 96 filas, que se vuelcan
-    // en los mismos 5 trozos por frame que 114, pero dejan 16 KB mas de heap
-    // interno para WiFi en modo estacion, MQTT y OTA.
-    const size_t reserve = 56 * 1024;
-    const size_t usable = largest > reserve ? largest - reserve : largest / 2;
-    int rows = (int) (usable / (BOARD_LCD_H_RES * sizeof(uint16_t)));
-    if (rows > 185) rows = 185; // por encima no aporta: son 466 lineas
-    if (rows < 40) rows = 40; // por debajo el refresco se nota a tirones
-    ESP_LOGI(TAG, "bloque DMA interno libre %u KB -> buffer LVGL de %d filas (%u KB)",
-             (unsigned) (largest / 1024), rows,
-             (unsigned) (rows * BOARD_LCD_H_RES * 2 / 1024));
+    err = lvgl_port_init(&port_cfg);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "LVGL port initialization failed: %s",
+                 esp_err_to_name(err));
+        goto fail;
+    }
+
+    s_lvgl_initialized = true;
+
+    int rows = 0;
+
+    err = calculate_lvgl_buffer_rows(&rows);
+
+    if (err != ESP_OK) {
+        goto fail;
+    }
 
     const lvgl_port_display_cfg_t disp_cfg = {
         .io_handle = s_panel_io,
-        .panel_handle = panel,
+        .panel_handle = s_panel,
         .buffer_size = BOARD_LCD_H_RES * rows,
         .double_buffer = false,
         .hres = BOARD_LCD_H_RES,
         .vres = BOARD_LCD_V_RES,
         .color_format = LV_COLOR_FORMAT_RGB565,
+
         .rotation = {
 #if BOARD_LCD_ROTATION == 90
-            .swap_xy = true, .mirror_y = true,
+            .swap_xy = true,
+            .mirror_y = true,
 #elif BOARD_LCD_ROTATION == 180
-            .mirror_x = true, .mirror_y = true,
+            .mirror_x = true,
+            .mirror_y = true,
 #elif BOARD_LCD_ROTATION == 270
-            .swap_xy = true, .mirror_x = true,
+            .swap_xy = true,
+            .mirror_x = true,
 #endif
         },
+
         .flags = {
             .buff_dma = true,
-            .swap_bytes = true, // el QSPI AMOLED espera RGB565 big-endian
+            .swap_bytes = true,
         },
     };
-    s_panel = panel;
-    s_disp = lvgl_port_add_disp(&disp_cfg);
-    ESP_RETURN_ON_FALSE(s_disp, ESP_FAIL, TAG, "add disp");
 
-    lvgl_port_lock(0);
-    lv_display_add_event_cb(s_disp, round_area_cb, LV_EVENT_INVALIDATE_AREA, NULL);
+    s_disp = lvgl_port_add_disp(&disp_cfg);
+
+    if (s_disp == NULL) {
+        ESP_LOGE(TAG, "Cannot add display to LVGL port");
+        err = ESP_ERR_NO_MEM;
+        goto fail;
+    }
+
+    if (!lvgl_port_lock(1000)) {
+        ESP_LOGE(TAG, "Cannot lock LVGL for display configuration");
+        err = ESP_ERR_TIMEOUT;
+        goto fail;
+    }
+
+    lv_event_dsc_t *event_dsc = lv_display_add_event_cb(
+        s_disp,
+        round_area_cb,
+        LV_EVENT_INVALIDATE_AREA,
+        NULL
+    );
+
     lvgl_port_unlock();
 
-    ESP_RETURN_ON_ERROR(touch_attach(s_disp, touch), TAG, "add touch");
+    if (event_dsc == NULL) {
+        ESP_LOGE(TAG, "Cannot register LVGL area alignment callback");
+        err = ESP_ERR_NO_MEM;
+        goto fail;
+    }
 
-    ESP_LOGI(TAG, "pantalla %dx%d lista", BOARD_LCD_H_RES, BOARD_LCD_V_RES);
+    err = touch_attach(s_disp, s_touch);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Cannot attach touch input: %s",
+                 esp_err_to_name(err));
+        goto fail;
+    }
+
+    s_display_ready = true;
+
+    ESP_LOGI(
+        TAG,
+        "Display initialized: %dx%d, rotation=%d, touch rotation=%d",
+        BOARD_LCD_H_RES,
+        BOARD_LCD_V_RES,
+        BOARD_LCD_ROTATION,
+        BOARD_TOUCH_ROTATION
+    );
+
     return ESP_OK;
+
+fail:
+    ESP_LOGE(TAG, "Display initialization failed: %s",
+             esp_err_to_name(err));
+
+    cleanup_partial();
+
+    return err;
 }
 
-lv_display_t *display_get(void) { return s_disp; }
-i2c_master_bus_handle_t display_i2c_bus(void) { return s_i2c_bus; }
+lv_display_t *display_get(void)
+{
+    return s_display_ready ? s_disp : NULL;
+}
 
-void display_set_brightness(uint8_t level) {
-    if (!s_panel_io) return;
+i2c_master_bus_handle_t display_i2c_bus(void)
+{
+    return s_display_ready ? s_i2c_bus : NULL;
+}
 
-    // En este AMOLED el brillo 0 es el MINIMO, no apagado: el panel sigue
-    // emitiendo y de noche se ve perfectamente. Para apagarlo de verdad hay
-    // que mandarle el comando de display off, que en AMOLED apaga los pixeles
-    // y es donde esta el ahorro. La GRAM se conserva, asi que al volver
-    // aparece la misma imagen sin repintar.
-    if (level == 0) {
-        if (s_disp_on && s_panel) {
-            esp_lcd_panel_disp_on_off(s_panel, false);
-            s_disp_on = false;
-        }
+void display_set_brightness(uint8_t level)
+{
+    if (!s_display_ready || s_panel == NULL || s_panel_io == NULL) {
+        ESP_LOGW(TAG, "Brightness requested before display initialization");
         return;
     }
 
-    if (!s_disp_on && s_panel) {
-        esp_lcd_panel_disp_on_off(s_panel, true);
-        s_disp_on = true;
+    /*
+     * Для этой AMOLED-платы нулевой уровень трактуется как выключение
+     * дисплея через DCS Display OFF.
+     *
+     * Это отключает вывод изображения, но не является управлением
+     * отдельной линией питания панели.
+     */
+    if (level == 0) {
+        if (!s_display_on) {
+            return;
+        }
+
+        esp_err_t err = esp_lcd_panel_disp_on_off(s_panel, false);
+
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Cannot turn display off: %s",
+                     esp_err_to_name(err));
+            return;
+        }
+
+        s_display_on = false;
+        return;
     }
-    esp_lcd_panel_io_tx_param(s_panel_io, LCD_CMD_BRIGHTNESS, (uint8_t[]){level}, 1);
+
+    if (!s_display_on) {
+        esp_err_t err = esp_lcd_panel_disp_on_off(s_panel, true);
+
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Cannot turn display on: %s",
+                     esp_err_to_name(err));
+            return;
+        }
+
+        s_display_on = true;
+    }
+
+    esp_err_t err = esp_lcd_panel_io_tx_param(
+        s_panel_io,
+        LCD_CMD_BRIGHTNESS,
+        &level,
+        sizeof(level)
+    );
+
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Cannot set display brightness to %u: %s",
+                 level, esp_err_to_name(err));
+    }
 }

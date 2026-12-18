@@ -2,159 +2,874 @@
 #include "board.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <string.h>
 
 #include "driver/gpio.h"
-#include "driver/i2s_std.h"
 #include "esp_check.h"
 #include "esp_log.h"
+
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
+
+// -----------------------------------------------------------------------------
+// Configuration
+// -----------------------------------------------------------------------------
 
 static const char *TAG = "sound";
 
-#define ES8311_ADDR 0x18
+#define ES8311_ADDR                 0x18
 
-#define SAMPLE_RATE 16000
-#define MCLK_MULT   256
+#define SAMPLE_RATE                 16000
+#define MCLK_MULT                   256
+
+#define SOUND_QUEUE_LENGTH          4
+#define SOUND_TASK_STACK_SIZE       3072
+#define SOUND_TASK_PRIORITY         4
+#define SOUND_TASK_CORE             0
+
+#define SOUND_WRITE_TIMEOUT_MS      200
+#define SOUND_PA_STARTUP_MS         5
+
+#define I2S_BUFFER_SAMPLES          512
+#define I2S_SILENCE_SAMPLES         256
+
+// ES8311 registers.
+#define REG_RESET                   0x00
+#define REG_CLK_MANAGER             0x01
+#define REG_CLK_MANAGER2            0x02
+#define REG_ADC_OSR                 0x03
+#define REG_DAC_OSR                 0x04
+#define REG_CLK_DIV                 0x05
+#define REG_BCLK_DIV                0x06
+#define REG_LRCK_H                  0x07
+#define REG_LRCK_L                  0x08
+
+#define REG_SDP_IN                  0x09
+#define REG_SDP_OUT                 0x0A
+
+#define REG_POWER_ANALOG            0x0D
+#define REG_POWER_DIGITAL           0x0E
+
+#define REG_DAC_POWER               0x12
+#define REG_DAC_OUTPUT              0x13
+
+#define REG_DAC_CTRL                0x31
+#define REG_DAC_VOLUME              0x32
+
+#define REG_CHIP_ID                 0xFD
+
+// DAC control register.
+#define DAC_MUTE_MASK               (1U << 6)
+
+// 0xBF represents 0 dB.
+// Values above 0xBF provide positive gain and are deliberately not used.
+#define DAC_VOLUME_MAX_CODE         0xBF
+
+// ES8311 register 0x32: 0x00 = -95.5 dB, 0xBF = 0 dB.
+#define DAC_VOLUME_ZERO_DB          191
+
+// -----------------------------------------------------------------------------
+// Internal state
+// -----------------------------------------------------------------------------
 
 static i2s_chan_handle_t s_tx;
 static i2s_chan_handle_t s_rx;
+
 static i2c_master_dev_handle_t s_codec;
+
 static QueueHandle_t s_queue;
-static bool s_ready;
+static SemaphoreHandle_t s_mutex;
+
+static volatile bool s_ready;
+static bool s_tx_enabled;
+static bool s_pa_configured;
+
 static uint8_t s_volume = 60;
 
-// --------------------------------------------------------------- codec
-// El componente espressif/es8311 usa la API ANTIGUA de I2C (i2c_port_t) y
-// nosotros la nueva: no pueden convivir en el mismo puerto. Asi que la
-// secuencia va a mano, copiada de ese mismo componente, con los divisores
-// de reloj fijos para nuestra unica frecuencia (16 kHz con MCLK a 4,096 MHz:
-// fila {4096000, 16000, pre_div 1, mult 0, adc/dac_div 1, bclk_div 4,
-// osr 0x10, lrck 0x00FF} de su tabla).
-static esp_err_t reg_write(uint8_t reg, uint8_t val) {
-    const uint8_t b[2] = {reg, val};
-    return i2c_master_transmit(s_codec, b, 2, 100);
-}
+// -----------------------------------------------------------------------------
+// I2C synchronization
+// -----------------------------------------------------------------------------
 
-static esp_err_t reg_read(uint8_t reg, uint8_t *val) {
-    return i2c_master_transmit_receive(s_codec, &reg, 1, val, 1, 100);
-}
+// The mutex protects ES8311 register access and initialization.
+// Create it before starting application tasks.
+static esp_err_t ensure_mutex(void) {
+    if (s_mutex != NULL) {
+        return ESP_OK;
+    }
 
-static esp_err_t codec_init(void) {
-    uint8_t v;
-    ESP_RETURN_ON_ERROR(reg_write(0x00, 0x1F), TAG, "reset");
-    vTaskDelay(pdMS_TO_TICKS(20));
-    ESP_RETURN_ON_ERROR(reg_write(0x00, 0x00), TAG, "reset2");
-    ESP_RETURN_ON_ERROR(reg_write(0x00, 0x80), TAG, "power on");
+    s_mutex = xSemaphoreCreateMutex();
 
-    // Relojes: todos activos, MCLK desde el pin MCLK (esta placa lo cablea en
-    // GPIO42; la nota antigua de derivarlo de BCLK era de otra revision).
-    ESP_RETURN_ON_ERROR(reg_write(0x01, 0x3F), TAG, "clk");
-    if (reg_read(0x02, &v) == ESP_OK) reg_write(0x02, v & 0x07);
-    reg_write(0x03, 0x10); // fs_mode 0, adc_osr 0x10
-    reg_write(0x04, 0x10); // dac_osr
-    reg_write(0x05, 0x00); // adc_div y dac_div a 1
-    if (reg_read(0x06, &v) == ESP_OK) reg_write(0x06, (uint8_t)((v & 0xE0) | 0x03)); // bclk_div 4
-    if (reg_read(0x07, &v) == ESP_OK) reg_write(0x07, (uint8_t)(v & 0xC0)); // lrck_h
-    reg_write(0x08, 0xFF); // lrck_l
+    if (s_mutex == NULL) {
+        ESP_LOGE(TAG, "Failed to create codec mutex");
+        return ESP_ERR_NO_MEM;
+    }
 
-    // Formato: esclavo, I2S, 16 bits
-    if (reg_read(0x00, &v) == ESP_OK) reg_write(0x00, (uint8_t)(v & 0xBF));
-    reg_write(0x09, 3 << 2);
-    reg_write(0x0A, 3 << 2);
-
-    reg_write(0x0D, 0x01); // alimentar la parte analogica
-    reg_write(0x0E, 0x02);
-    reg_write(0x12, 0x00); // encender el DAC
-    reg_write(0x13, 0x10); // salida hacia el amplificador
-    reg_write(0x1C, 0x6A);
-    reg_write(0x37, 0x08);
     return ESP_OK;
 }
 
-// Un tono: frecuencia, duracion y silencio posterior.
-typedef struct {
-    uint16_t hz, ms, gap_ms;
-} tone_t;
+#define SOUND_LOCK() \
+    do { \
+        if (s_mutex != NULL) { \
+            xSemaphoreTake(s_mutex, portMAX_DELAY); \
+        } \
+    } while (0)
 
-static void play_tone(const tone_t *t) {
-    if (t->hz) {
-        // Onda cuadrada: mas fuerte que una senoidal a igual amplitud y
-        // trivial de generar. En un avisador es justo lo que se quiere.
-        const int samples = SAMPLE_RATE * t->ms / 1000;
-        const int period = SAMPLE_RATE / t->hz;
-        static int16_t buf[512];
-        int done = 0;
-        while (done < samples) {
-            const int n = (samples - done > 512) ? 512 : samples - done;
-            for (int i = 0; i < n; i++) {
-                buf[i] = (((done + i) % period) < period / 2) ? 6000 : -6000;
-            }
-            size_t written = 0;
-            i2s_channel_write(s_tx, buf, n * sizeof(int16_t), &written, 200);
-            done += n;
-        }
+#define SOUND_UNLOCK() \
+    do { \
+        if (s_mutex != NULL) { \
+            xSemaphoreGive(s_mutex); \
+        } \
+    } while (0)
+
+// -----------------------------------------------------------------------------
+// Codec register access
+// -----------------------------------------------------------------------------
+//
+// All _locked functions must be called while holding s_mutex.
+// -----------------------------------------------------------------------------
+
+static esp_err_t codec_write_locked(uint8_t reg, uint8_t value) {
+    if (s_codec == NULL) {
+        return ESP_ERR_INVALID_STATE;
     }
-    if (t->gap_ms) {
-        static int16_t silencio[256] = {0};
-        int samples = SAMPLE_RATE * t->gap_ms / 1000;
-        while (samples > 0) {
-            const int n = samples > 256 ? 256 : samples;
-            size_t written = 0;
-            i2s_channel_write(s_tx, silencio, n * sizeof(int16_t), &written, 200);
-            samples -= n;
+
+    const uint8_t data[2] = {
+        reg,
+        value
+    };
+
+    return i2c_master_transmit(
+        s_codec,
+        data,
+        sizeof(data),
+        100
+    );
+}
+
+static esp_err_t codec_read_locked(uint8_t reg, uint8_t *value) {
+    if (s_codec == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (value == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    return i2c_master_transmit_receive(
+        s_codec,
+        &reg,
+        1,
+        value,
+        1,
+        100
+    );
+}
+
+// Read-modify-write while preserving unrelated register bits.
+static esp_err_t codec_update_bits_locked(
+    uint8_t reg,
+    uint8_t mask,
+    uint8_t value) {
+    uint8_t current;
+
+    ESP_RETURN_ON_ERROR(
+        codec_read_locked(reg, &current),
+        TAG,
+        "register read 0x%02X failed",
+        reg
+    );
+
+    const uint8_t updated = (uint8_t) (
+        (current & (uint8_t) ~mask) |
+        (value & mask)
+    );
+
+    if (updated == current) {
+        return ESP_OK;
+    }
+
+    return codec_write_locked(reg, updated);
+}
+
+// -----------------------------------------------------------------------------
+// Volume control
+// -----------------------------------------------------------------------------
+
+// Convert a volume percentage to an ES8311 DAC register value.
+//
+// The mapping is based on amplitude:
+//
+//   100% -> 0 dB
+//    50% -> approximately -6 dB
+//    10% -> -20 dB
+//     1% -> -40 dB
+//
+// The ES8311 has 0.5 dB steps.
+// Positive digital gain is intentionally avoided.
+static uint8_t volume_to_register(uint8_t percent) {
+    if (percent == 0) {
+        return 0;
+    }
+
+    const float amplitude = (float) percent / 100.0f;
+    const float gain_db = 20.0f * log10f(amplitude);
+
+    int code = (int) lrintf(
+        (float) DAC_VOLUME_ZERO_DB + gain_db * 2.0f
+    );
+
+    if (code < 0) {
+        code = 0;
+    }
+
+    if (code > DAC_VOLUME_MAX_CODE) {
+        code = DAC_VOLUME_MAX_CODE;
+    }
+
+    return (uint8_t) code;
+}
+
+static esp_err_t codec_set_volume_locked(uint8_t percent) {
+    const uint8_t volume_reg = volume_to_register(percent);
+
+    if (percent == 0) {
+        // Reduce the digital volume and enable hardware mute.
+        ESP_RETURN_ON_ERROR(
+            codec_write_locked(REG_DAC_VOLUME, volume_reg),
+            TAG,
+            "failed to set DAC volume"
+        );
+
+        return codec_update_bits_locked(
+            REG_DAC_CTRL,
+            DAC_MUTE_MASK,
+            DAC_MUTE_MASK
+        );
+    }
+
+    // Program the volume before removing mute to avoid a sudden output step.
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(REG_DAC_VOLUME, volume_reg),
+        TAG,
+        "failed to set DAC volume"
+    );
+
+    return codec_update_bits_locked(
+        REG_DAC_CTRL,
+        DAC_MUTE_MASK,
+        0
+    );
+}
+
+// -----------------------------------------------------------------------------
+// ES8311 initialization
+// -----------------------------------------------------------------------------
+
+// Configure the ES8311 for 16 kHz, 16-bit I2S operation.
+//
+// Clock configuration is based on the board's working configuration:
+// MCLK = 4.096 MHz, BCLK divider = 4, LRCK = 0x00FF.
+static esp_err_t codec_init_locked(void) {
+    uint8_t value;
+
+    // Reset.
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(REG_RESET, 0x1F),
+        TAG,
+        "codec reset"
+    );
+
+    vTaskDelay(pdMS_TO_TICKS(20));
+
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(REG_RESET, 0x00),
+        TAG,
+        "codec reset release"
+    );
+
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(REG_RESET, 0x80),
+        TAG,
+        "codec power on"
+    );
+
+    // Enable codec clocks.
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(REG_CLK_MANAGER, 0x3F),
+        TAG,
+        "clock manager"
+    );
+
+    // Preserve unrelated clock settings.
+    ESP_RETURN_ON_ERROR(
+        codec_read_locked(REG_CLK_MANAGER2, &value),
+        TAG,
+        "clock manager 2 read"
+    );
+
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(
+            REG_CLK_MANAGER2,
+            value & 0x07
+        ),
+        TAG,
+        "clock manager 2 write"
+    );
+
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(REG_ADC_OSR, 0x10),
+        TAG,
+        "ADC oversampling"
+    );
+
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(REG_DAC_OSR, 0x10),
+        TAG,
+        "DAC oversampling"
+    );
+
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(REG_CLK_DIV, 0x00),
+        TAG,
+        "clock divider"
+    );
+
+    ESP_RETURN_ON_ERROR(
+        codec_read_locked(REG_BCLK_DIV, &value),
+        TAG,
+        "BCLK divider read"
+    );
+
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(
+            REG_BCLK_DIV,
+            (uint8_t)((value & 0xE0) | 0x03)
+        ),
+        TAG,
+        "BCLK divider write"
+    );
+
+    ESP_RETURN_ON_ERROR(
+        codec_read_locked(REG_LRCK_H, &value),
+        TAG,
+        "LRCK high read"
+    );
+
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(
+            REG_LRCK_H,
+            (uint8_t)(value & 0xC0)
+        ),
+        TAG,
+        "LRCK high write"
+    );
+
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(REG_LRCK_L, 0xFF),
+        TAG,
+        "LRCK low"
+    );
+
+    // Configure codec as I2S slave, 16-bit samples.
+    ESP_RETURN_ON_ERROR(
+        codec_read_locked(REG_RESET, &value),
+        TAG,
+        "SDP mode read"
+    );
+
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(
+            REG_RESET,
+            (uint8_t)(value & 0xBF)
+        ),
+        TAG,
+        "SDP mode write"
+    );
+
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(REG_SDP_IN, 3 << 2),
+        TAG,
+        "SDP input"
+    );
+
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(REG_SDP_OUT, 3 << 2),
+        TAG,
+        "SDP output"
+    );
+
+    // Enable analog and digital codec blocks.
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(REG_POWER_ANALOG, 0x01),
+        TAG,
+        "analog power"
+    );
+
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(REG_POWER_DIGITAL, 0x02),
+        TAG,
+        "digital power"
+    );
+
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(REG_DAC_POWER, 0x00),
+        TAG,
+        "DAC power"
+    );
+
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(REG_DAC_OUTPUT, 0x10),
+        TAG,
+        "DAC output"
+    );
+
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(0x1C, 0x6A),
+        TAG,
+        "codec analog configuration"
+    );
+
+    ESP_RETURN_ON_ERROR(
+        codec_write_locked(0x37, 0x08),
+        TAG,
+        "codec DAC configuration"
+    );
+
+    return ESP_OK;
+}
+
+// -----------------------------------------------------------------------------
+// I2S resource cleanup
+// -----------------------------------------------------------------------------
+
+// Release resources allocated during a failed initialization.
+//
+// The TX channel may have been enabled. Disable it before deleting the
+// channel handles. The RX channel is not enabled by this module.
+static void cleanup_i2s(void) {
+    if (s_tx_enabled && s_tx != NULL) {
+        const esp_err_t err = i2s_channel_disable(s_tx);
+
+        if (err != ESP_OK) {
+            ESP_LOGW(
+                TAG,
+                "Failed to disable I2S TX: %s",
+                esp_err_to_name(err)
+            );
         }
+
+        s_tx_enabled = false;
+    }
+
+    if (s_rx != NULL) {
+        const esp_err_t err = i2s_del_channel(s_rx);
+
+        if (err != ESP_OK) {
+            ESP_LOGW(
+                TAG,
+                "Failed to delete I2S RX: %s",
+                esp_err_to_name(err)
+            );
+        }
+
+        s_rx = NULL;
+    }
+
+    if (s_tx != NULL) {
+        const esp_err_t err = i2s_del_channel(s_tx);
+
+        if (err != ESP_OK) {
+            ESP_LOGW(
+                TAG,
+                "Failed to delete I2S TX: %s",
+                esp_err_to_name(err)
+            );
+        }
+
+        s_tx = NULL;
     }
 }
+
+static void cleanup_init(void) {
+    s_ready = false;
+
+    // Never leave the external amplifier enabled after failed initialization.
+    if (s_pa_configured) {
+        gpio_set_level(BOARD_I2S_PIN_PA_EN, 0);
+    }
+
+    if (s_queue != NULL) {
+        vQueueDelete(s_queue);
+        s_queue = NULL;
+    }
+
+    cleanup_i2s();
+
+    if (s_codec != NULL) {
+        const esp_err_t err = i2c_master_bus_rm_device(s_codec);
+
+        if (err == ESP_OK) {
+            s_codec = NULL;
+        } else {
+            ESP_LOGW(
+                TAG,
+                "Failed to remove codec I2C device: %s",
+                esp_err_to_name(err)
+            );
+        }
+    }
+
+    if (s_pa_configured) {
+        gpio_reset_pin(BOARD_I2S_PIN_PA_EN);
+        s_pa_configured = false;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// I2S audio output
+// -----------------------------------------------------------------------------
+
+typedef struct {
+    uint16_t hz;
+    uint16_t ms;
+    uint16_t gap_ms;
+} tone_t;
+
+// Write a complete buffer, handling partial transfers.
+// ESP-IDF reports the number of bytes actually written through bytes_written.
+static esp_err_t write_samples(
+    const int16_t *samples,
+    size_t sample_count) {
+    if (s_tx == NULL || samples == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    size_t total_bytes = sample_count * sizeof(int16_t);
+    size_t offset = 0;
+
+    const uint8_t *data = (const uint8_t *) samples;
+
+    while (offset < total_bytes) {
+        size_t written = 0;
+
+        esp_err_t err = i2s_channel_write(
+            s_tx,
+            data + offset,
+            total_bytes - offset,
+            &written,
+            SOUND_WRITE_TIMEOUT_MS
+        );
+
+        if (err != ESP_OK) {
+            return err;
+        }
+
+        if (written == 0 ||
+            written > total_bytes - offset ||
+            (written % sizeof(int16_t)) != 0) {
+            return ESP_FAIL;
+        }
+
+        offset += written;
+    }
+
+    return ESP_OK;
+}
+
+// Generate a square-wave tone and optional silence following it.
+static esp_err_t play_tone(const tone_t *tone) {
+    if (tone == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (tone->hz > 0) {
+        if (tone->hz >= SAMPLE_RATE / 2) {
+            return ESP_ERR_INVALID_ARG;
+        }
+
+        const uint32_t sample_count =
+                (uint32_t) SAMPLE_RATE * tone->ms / 1000U;
+
+        const uint32_t period =
+                SAMPLE_RATE / tone->hz;
+
+        if (period < 2) {
+            return ESP_ERR_INVALID_ARG;
+        }
+
+        static int16_t buffer[I2S_BUFFER_SAMPLES];
+
+        uint32_t done = 0;
+
+        while (done < sample_count) {
+            const uint32_t remaining = sample_count - done;
+
+            const size_t count =
+                    remaining > I2S_BUFFER_SAMPLES
+                        ? I2S_BUFFER_SAMPLES
+                        : (size_t) remaining;
+
+            for (size_t i = 0; i < count; i++) {
+                const uint32_t position =
+                        (done + (uint32_t) i) % period;
+
+                buffer[i] = position < period / 2
+                                ? 6000
+                                : -6000;
+            }
+
+            esp_err_t err = write_samples(buffer, count);
+
+            if (err != ESP_OK) {
+                return err;
+            }
+
+            done += (uint32_t) count;
+        }
+    }
+
+    if (tone->gap_ms > 0) {
+        static const int16_t silence[I2S_SILENCE_SAMPLES] = {0};
+
+        uint32_t remaining =
+                (uint32_t) SAMPLE_RATE * tone->gap_ms / 1000U;
+
+        while (remaining > 0) {
+            const size_t count =
+                    remaining > I2S_SILENCE_SAMPLES
+                        ? I2S_SILENCE_SAMPLES
+                        : (size_t) remaining;
+
+            esp_err_t err = write_samples(silence, count);
+
+            if (err != ESP_OK) {
+                return err;
+            }
+
+            remaining -= (uint32_t) count;
+        }
+    }
+
+    return ESP_OK;
+}
+
+// -----------------------------------------------------------------------------
+// Sound effects
+// -----------------------------------------------------------------------------
+
+static const tone_t ALERT_SEQUENCE[] = {
+    {880, 180, 90},
+    {880, 180, 0},
+};
+
+static const tone_t CLEAR_SEQUENCE[] = {
+    {880, 120, 20},
+    {660, 160, 0},
+};
+
+static const tone_t TEST_SEQUENCE[] = {
+    {660, 120, 40},
+    {880, 120, 40},
+    {1100, 160, 0},
+};
+
+static esp_err_t play_sequence(
+    const tone_t *sequence,
+    size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        esp_err_t err = play_tone(&sequence[i]);
+
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
+
+    return ESP_OK;
+}
+
+// -----------------------------------------------------------------------------
+// Notification task
+// -----------------------------------------------------------------------------
 
 static void sound_task(void *arg) {
     (void) arg;
-    sound_effect_t fx;
+
+    sound_effect_t effect;
+
     for (;;) {
-        if (xQueueReceive(s_queue, &fx, portMAX_DELAY) != pdTRUE) continue;
+        if (xQueueReceive(
+                s_queue,
+                &effect,
+                portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
 
-        static const tone_t alerta[] = {{880, 180, 90}, {880, 180, 0}, {0, 0, 0}};
-        static const tone_t despejado[] = {{880, 120, 20}, {660, 160, 0}, {0, 0, 0}};
-        static const tone_t prueba[] = {{660, 120, 40}, {880, 120, 40}, {1100, 160, 0}, {0, 0, 0}};
-        const tone_t *seq = fx == SOUND_ALERT
-                                ? alerta
-                                : fx == SOUND_CLEAR
-                                      ? despejado
-                                      : prueba;
+        const tone_t *sequence = NULL;
+        size_t sequence_count = 0;
 
-        // El amplificador solo se enciende mientras suena: dejarlo activo
-        // mete un siseo constante por el altavoz.
-        // El canal de transmision NO se apaga entre avisos: en full-duplex es
-        // quien genera MCLK, BCLK y WS, y sin ellos el ES7210 de los
-        // microfonos no entrega nada. Con auto_clear manda silencio, que no
-        // se oye porque el amplificador sigue apagado.
-        gpio_set_level(BOARD_I2S_PIN_PA_EN, 1);
-        for (const tone_t *t = seq; t->hz || t->gap_ms; t++) play_tone(t);
-        gpio_set_level(BOARD_I2S_PIN_PA_EN, 0);
+        switch (effect) {
+            case SOUND_ALERT:
+                sequence = ALERT_SEQUENCE;
+                sequence_count =
+                        sizeof(ALERT_SEQUENCE) / sizeof(ALERT_SEQUENCE[0]);
+                break;
+
+            case SOUND_CLEAR:
+                sequence = CLEAR_SEQUENCE;
+                sequence_count =
+                        sizeof(CLEAR_SEQUENCE) / sizeof(CLEAR_SEQUENCE[0]);
+                break;
+
+            case SOUND_TEST:
+                sequence = TEST_SEQUENCE;
+                sequence_count =
+                        sizeof(TEST_SEQUENCE) / sizeof(TEST_SEQUENCE[0]);
+                break;
+
+            default:
+                ESP_LOGW(TAG, "Ignoring invalid sound effect: %d", effect);
+                continue;
+        }
+
+        // Enable the external amplifier only while playing notifications.
+        esp_err_t err = gpio_set_level(
+            BOARD_I2S_PIN_PA_EN,
+            1
+        );
+
+        if (err != ESP_OK) {
+            ESP_LOGE(
+                TAG,
+                "Failed to enable speaker amplifier: %s",
+                esp_err_to_name(err)
+            );
+            continue;
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(SOUND_PA_STARTUP_MS));
+
+        err = play_sequence(
+            sequence,
+            sequence_count
+        );
+
+        // Always disable the amplifier after playback, including errors.
+        const esp_err_t pa_err = gpio_set_level(
+            BOARD_I2S_PIN_PA_EN,
+            0
+        );
+
+        if (err != ESP_OK) {
+            ESP_LOGW(
+                TAG,
+                "Sound playback failed: %s",
+                esp_err_to_name(err)
+            );
+        }
+
+        if (pa_err != ESP_OK) {
+            ESP_LOGE(
+                TAG,
+                "Failed to disable speaker amplifier: %s",
+                esp_err_to_name(pa_err)
+            );
+        }
     }
 }
 
+// -----------------------------------------------------------------------------
+// Initialization
+// -----------------------------------------------------------------------------
+
 esp_err_t sound_init(i2c_master_bus_handle_t bus) {
-    const gpio_config_t pa = {
+    if (bus == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (s_ready) {
+        return ESP_OK;
+    }
+
+    esp_err_t err = ensure_mutex();
+
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    SOUND_LOCK();
+
+    // Clean up resources left from a previous unsuccessful initialization.
+    cleanup_init();
+
+    // -------------------------------------------------------------------------
+    // Speaker amplifier GPIO
+    // -------------------------------------------------------------------------
+
+    const gpio_config_t pa_cfg = {
         .pin_bit_mask = 1ULL << BOARD_I2S_PIN_PA_EN,
         .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
     };
-    ESP_RETURN_ON_ERROR(gpio_config(&pa), TAG, "pa_en");
-    gpio_set_level(BOARD_I2S_PIN_PA_EN, 0);
 
-    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    err = gpio_config(&pa_cfg);
+
+    if (err != ESP_OK) {
+        goto fail;
+    }
+
+    s_pa_configured = true;
+
+    err = gpio_set_level(
+        BOARD_I2S_PIN_PA_EN,
+        0
+    );
+
+    if (err != ESP_OK) {
+        goto fail;
+    }
+
+    // -------------------------------------------------------------------------
+    // I2S channels
+    // -------------------------------------------------------------------------
+
+    i2s_chan_config_t chan_cfg =
+            I2S_CHANNEL_DEFAULT_CONFIG(
+                I2S_NUM_0,
+                I2S_ROLE_MASTER
+            );
+
+    // Keep clocks active when no audio samples are queued.
+    // The TX channel is also the clock source for the shared microphone codec.
     chan_cfg.auto_clear = true;
-    // Se crean los DOS canales del mismo puerto: los microfonos (ES7210)
-    // comparten MCLK, BCLK y WS con el altavoz (ES8311), asi que la entrada
-    // no puede ir en otro puerto. Quien la usa es mic.c.
-    ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &s_tx, &s_rx), TAG, "i2s chan");
 
-    i2s_std_config_t std_cfg = {
+    err = i2s_new_channel(
+        &chan_cfg,
+        &s_tx,
+        &s_rx
+    );
+
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "Failed to create I2S channels: %s",
+            esp_err_to_name(err)
+        );
+        goto fail;
+    }
+
+    i2s_std_config_t tx_cfg = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_RATE),
-        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
-                                                        I2S_SLOT_MODE_MONO),
+
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
+            I2S_DATA_BIT_WIDTH_16BIT,
+            I2S_SLOT_MODE_MONO
+        ),
+
         .gpio_cfg = {
             .mclk = BOARD_I2S_PIN_MCLK,
             .bclk = BOARD_I2S_PIN_BCLK,
@@ -163,57 +878,260 @@ esp_err_t sound_init(i2c_master_bus_handle_t bus) {
             .din = I2S_GPIO_UNUSED,
         },
     };
-    std_cfg.clk_cfg.mclk_multiple = MCLK_MULT;
-    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_tx, &std_cfg), TAG, "i2s std");
 
-    // La recepcion va en estereo aunque solo interese un microfono: el chip
-    // saca dos ranuras y la segunda no es un micro, es la referencia de
-    // reproduccion. Descartarla es cosa de mic.c.
-    i2s_std_config_t rx_cfg = std_cfg;
-    rx_cfg.slot_cfg = (i2s_std_slot_config_t)
-            I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
+    tx_cfg.clk_cfg.mclk_multiple = MCLK_MULT;
+
+    err = i2s_channel_init_std_mode(
+        s_tx,
+        &tx_cfg
+    );
+
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "Failed to initialize I2S TX: %s",
+            esp_err_to_name(err)
+        );
+        goto fail;
+    }
+
+    // The ES7210 microphone provides two slots.
+    // The RX channel shares the same physical clocks with the TX channel.
+    i2s_std_config_t rx_cfg = tx_cfg;
+
+    const i2s_std_slot_config_t slot_cfg =
+            I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
+                I2S_DATA_BIT_WIDTH_16BIT,
+                I2S_SLOT_MODE_MONO
+            );
+
+    tx_cfg.slot_cfg = slot_cfg;
+
     rx_cfg.gpio_cfg.dout = I2S_GPIO_UNUSED;
     rx_cfg.gpio_cfg.din = BOARD_I2S_PIN_DIN;
-    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_rx, &rx_cfg), TAG, "i2s std rx");
 
-    const i2c_device_config_t dev_cfg = {
+    err = i2s_channel_init_std_mode(
+        s_rx,
+        &rx_cfg
+    );
+
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "Failed to initialize I2S RX: %s",
+            esp_err_to_name(err)
+        );
+        goto fail;
+    }
+
+    // RX is intentionally not enabled here.
+    // mic.c controls its activation and audio capture lifecycle.
+
+    // -------------------------------------------------------------------------
+    // ES8311 I2C device
+    // -------------------------------------------------------------------------
+
+    const i2c_device_config_t codec_cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = ES8311_ADDR,
         .scl_speed_hz = 400000,
     };
-    ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(bus, &dev_cfg, &s_codec), TAG, "add codec");
 
-    uint8_t chip = 0;
-    if (reg_read(0xFD, &chip) != ESP_OK) {
-        ESP_LOGW(TAG, "el codec no responde en 0x%02x", ES8311_ADDR);
-        return ESP_ERR_NOT_FOUND;
+    err = i2c_master_bus_add_device(
+        bus,
+        &codec_cfg,
+        &s_codec
+    );
+
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "Failed to register ES8311: %s",
+            esp_err_to_name(err)
+        );
+        goto fail;
     }
-    ESP_RETURN_ON_ERROR(codec_init(), TAG, "codec");
-    sound_set_volume(s_volume);
 
-    ESP_RETURN_ON_ERROR(i2s_channel_enable(s_tx), TAG, "i2s tx enable");
+    uint8_t chip_id = 0;
 
-    s_queue = xQueueCreate(4, sizeof(sound_effect_t));
-    ESP_RETURN_ON_FALSE(s_queue, ESP_ERR_NO_MEM, TAG, "cola");
-    // En el nucleo 0 con la red: el 1 lleva la pantalla y el sensor.
-    xTaskCreatePinnedToCore(sound_task, "sound", 3072, NULL, 4, NULL, 0);
+    err = codec_read_locked(
+        REG_CHIP_ID,
+        &chip_id
+    );
+
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "ES8311 does not respond at 0x%02X",
+            ES8311_ADDR
+        );
+
+        err = ESP_ERR_NOT_FOUND;
+        goto fail;
+    }
+
+    ESP_LOGI(
+        TAG,
+        "ES8311 detected (chip ID 0x%02X)",
+        chip_id
+    );
+
+    // -------------------------------------------------------------------------
+    // Codec configuration
+    // -------------------------------------------------------------------------
+
+    err = codec_init_locked();
+
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "ES8311 initialization failed: %s",
+            esp_err_to_name(err)
+        );
+        goto fail;
+    }
+
+    // Apply the volume configured before initialization.
+    err = codec_set_volume_locked(s_volume);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "Failed to configure initial volume: %s",
+            esp_err_to_name(err)
+        );
+        goto fail;
+    }
+
+    // -------------------------------------------------------------------------
+    // Notification queue
+    // -------------------------------------------------------------------------
+
+    s_queue = xQueueCreate(
+        SOUND_QUEUE_LENGTH,
+        sizeof(sound_effect_t)
+    );
+
+    if (s_queue == NULL) {
+        ESP_LOGE(TAG, "Failed to create notification queue");
+        err = ESP_ERR_NO_MEM;
+        goto fail;
+    }
+
+    // -------------------------------------------------------------------------
+    // Enable TX clock generation
+    // -------------------------------------------------------------------------
+
+    err = i2s_channel_enable(s_tx);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "Failed to enable I2S TX: %s",
+            esp_err_to_name(err)
+        );
+        goto fail;
+    }
+
+    s_tx_enabled = true;
+
+    // -------------------------------------------------------------------------
+    // Notification task
+    // -------------------------------------------------------------------------
+
+    BaseType_t task_result = xTaskCreatePinnedToCore(
+        sound_task,
+        "sound",
+        SOUND_TASK_STACK_SIZE,
+        NULL,
+        SOUND_TASK_PRIORITY,
+        NULL,
+        SOUND_TASK_CORE
+    );
+
+    if (task_result != pdPASS) {
+        ESP_LOGE(TAG, "Failed to create sound task");
+        err = ESP_ERR_NO_MEM;
+        goto fail;
+    }
 
     s_ready = true;
-    ESP_LOGI(TAG, "audio listo (ES8311, %d Hz)", SAMPLE_RATE);
+
+    SOUND_UNLOCK();
+
+    ESP_LOGI(
+        TAG,
+        "Audio initialized (ES8311, %d Hz, volume %u%%)",
+        SAMPLE_RATE,
+        s_volume
+    );
+
     return ESP_OK;
+
+fail:
+    cleanup_init();
+
+    SOUND_UNLOCK();
+
+    return err;
 }
 
-bool sound_available(void) { return s_ready; }
+// -----------------------------------------------------------------------------
+// Public API
+// -----------------------------------------------------------------------------
 
-i2s_chan_handle_t sound_i2s_rx(void) { return s_rx; }
+bool sound_available(void) {
+    return s_ready;
+}
+
+i2s_chan_handle_t sound_i2s_rx(void) {
+    return s_ready ? s_rx : NULL;
+}
 
 void sound_play(sound_effect_t fx) {
-    if (!s_ready) return;
-    xQueueSend(s_queue, &fx, 0); // sin esperar: un aviso perdido no es grave
+    if (!s_ready || s_queue == NULL) {
+        return;
+    }
+
+    if (fx < SOUND_ALERT || fx >= SOUND_EFFECT_COUNT) {
+        ESP_LOGW(TAG, "Ignoring invalid sound effect: %d", fx);
+        return;
+    }
+
+    // Non-blocking: notification is discarded when the queue is full.
+    if (xQueueSend(s_queue, &fx, 0) != pdTRUE) {
+        ESP_LOGD(TAG, "Notification queue full; effect discarded");
+    }
 }
 
 void sound_set_volume(uint8_t percent) {
-    if (percent > 100) percent = 100;
+    if (percent > 100) {
+        percent = 100;
+    }
+
+    // Allow setting the desired volume before sound_init().
+    if (s_mutex == NULL) {
+        s_volume = percent;
+        return;
+    }
+
+    SOUND_LOCK();
+
     s_volume = percent;
-    if (s_codec) reg_write(0x32, percent ? (uint8_t)((percent * 256 / 100) - 1) : 0);
+
+    esp_err_t err = ESP_OK;
+
+    if (s_codec != NULL) {
+        err = codec_set_volume_locked(percent);
+    }
+
+    SOUND_UNLOCK();
+
+    if (err != ESP_OK) {
+        ESP_LOGW(
+            TAG,
+            "Failed to update codec volume: %s",
+            esp_err_to_name(err)
+        );
+    }
 }

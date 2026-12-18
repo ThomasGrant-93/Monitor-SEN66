@@ -1,77 +1,127 @@
-// Ajustes persistentes en NVS.
-//
-// OJO (leccion de TamaPoke): escribir en NVS congela ~1 s los DOS nucleos.
-// Por eso settings_save() solo se llama desde el servidor web o al terminar
-// el aprovisionamiento, nunca desde el bucle de la UI ni por cada muestra.
+
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "esp_err.h"
 
-#define SETTINGS_PAGES 6 // resumen, CO2, particulas, gases, clima, ruido
+#define SETTINGS_PAGES 6
 
 typedef struct {
     char wifi_ssid[33];
     char wifi_pass[65];
 
-    char mqtt_uri[96]; // p.ej. "mqtt://192.168.1.10:1883"
+    char mqtt_uri[96];
     char mqtt_user[33];
     char mqtt_pass[65];
-    char mqtt_prefix[32]; // prefijo de descubrimiento de HA, normalmente "homeassistant"
+    char mqtt_prefix[32];
 
-    char device_name[32]; // como aparece en Home Assistant
-    char tz[48]; // cadena POSIX TZ, p.ej. "CET-1CEST,M3.5.0,M10.5.0/3"
+    char device_name[32];
+    char tz[48];
     char ntp[64];
 
-    uint8_t brightness; // 1..255 (comando 0x51 del panel)
-    uint8_t night_brightness; // brillo al atenuar
-    uint16_t screen_timeout_s; // 0 = nunca atenuar
-    uint16_t page_dwell_s; // 0 = sin rotacion automatica
-    uint8_t pages_mask; // bit i = pagina i visible
-    uint16_t chart_span_min; // ventana de las graficas, en minutos
+    uint8_t brightness;
+    uint8_t night_brightness;
 
-    // Decimas de grado C. Se SUMA a la lectura del sensor, que es como lo
-    // define Sensirion: para corregir un aparato que marca de mas, va en
-    // negativo. El comentario decia lo contrario y era falso.
+    uint16_t screen_timeout_s;
+    uint16_t page_dwell_s;
+
+    uint8_t pages_mask;
+    uint16_t chart_span_min;
+
     int16_t temp_offset_dc;
     uint16_t altitude_m;
-    bool co2_asc; // autocalibracion del CO2
 
-    // --- Campos nuevos SIEMPRE al final ---
-    // settings_load() acepta blobs mas cortos que esta estructura, asi que
-    // anadir aqui no obliga a nadie a reconfigurar. Insertar en medio, si.
-    bool alarm_enabled; // aviso sonoro al pasar el umbral de CO2
-    uint16_t alarm_co2_ppm; // umbral de disparo
-    uint16_t alarm_clear_ppm; // umbral de rearme (histeresis)
-    uint8_t alarm_volume; // 0..100
-    uint32_t last_fan_clean; // epoch de la ultima limpieza de ventilador
-    char lang[4]; // "es", "en" o "de"
+    bool co2_asc;
 
-    // Calibracion del sonometro: dB que se SUMAN al nivel del microfono
-    // (que sale en dBFS, negativo) para dar dB SPL. Depende de la
-    // sensibilidad del micro y de la ganancia del codec, asi que se ajusta
-    // contra una referencia; no se deduce.
+    bool alarm_enabled;
+    uint16_t alarm_co2_ppm;
+    uint16_t alarm_clear_ppm;
+    uint8_t alarm_volume;
+
+    uint32_t last_fan_clean;
+
+    char lang[4];
+
     int16_t noise_offset_db;
 } settings_t;
 
-// Carga de NVS; si no hay nada guardado deja los valores por defecto.
+
+/*
+ * Инициализация настроек значениями по умолчанию.
+ * Допускается передача NULL.
+ */
+void settings_defaults(settings_t *settings);
+
+
+/*
+ * Загрузка настроек из NVS.
+ *
+ * При отсутствии сохранённой конфигурации возвращает ESP_OK
+ * и оставляет значения по умолчанию.
+ *
+ * При повреждении или неподдерживаемой версии конфигурации
+ * возвращает ошибку, не стирая NVS.
+ */
 esp_err_t settings_load(void);
 
+
+/*
+ * Сохранение текущих настроек в NVS.
+ */
 esp_err_t settings_save(void);
 
+
+/*
+ * Получение указателя на глобальную структуру настроек.
+ *
+ * Оставлено для обратной совместимости.
+ * Не обеспечивает синхронизацию при прямом изменении полей.
+ */
 settings_t *settings_get(void);
 
-// Estado del algoritmo VOC del sensor, en su propia clave: asi guardar los
-// ajustes no lo pisa ni al reves. Devuelve ESP_ERR_NVS_NOT_FOUND si no hay
-// nada guardado todavia.
+
+/*
+ * Получение согласованной копии настроек.
+ */
+esp_err_t settings_snapshot(settings_t *out);
+
+
+/*
+ * Замена глобальной структуры настроек.
+ *
+ * Изменения сохраняются в RAM.
+ * Для записи во Flash необходимо вызвать settings_save().
+ */
+esp_err_t settings_set(const settings_t *settings);
+
+
+/*
+ * Сохранение состояния VOC-алгоритма в NVS.
+ */
 esp_err_t settings_save_voc_state(const void *state, size_t len);
 
+
+/*
+ * Загрузка состояния VOC-алгоритма из NVS.
+ *
+ * Размер загруженного состояния должен совпадать с len.
+ */
 esp_err_t settings_load_voc_state(void *state, size_t len);
 
-void settings_defaults(settings_t *s);
 
-static inline bool settings_page_visible(const settings_t *s, int page) {
-    return (s->pages_mask >> page) & 1;
+/*
+ * Проверка видимости страницы.
+ */
+static inline bool settings_page_visible(
+    const settings_t *settings,
+    int page
+) {
+    if (settings == NULL || page < 0 || page >= SETTINGS_PAGES) {
+        return false;
+    }
+
+    return (settings->pages_mask & (uint8_t)(1U << page)) != 0U;
 }

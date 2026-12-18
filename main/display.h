@@ -1,17 +1,43 @@
+
 #pragma once
+
+#include <stdint.h>
 
 #include "driver/i2c_master.h"
 #include "esp_err.h"
 #include "lvgl.h"
 
-// Levanta el AMOLED CO5300 (QSPI), el tactil CST9217 y el port de LVGL.
+/**
+ * @brief Инициализирует AMOLED CO5300, сенсор CST9217 и LVGL port.
+ *
+ * Идемпотентная функция: повторный вызов после успешной инициализации
+ * возвращает ESP_OK.
+ *
+ * При ошибке выполняется откат созданных ресурсов.
+ */
 esp_err_t display_init(void);
 
+/**
+ * @brief Возвращает LVGL display handle.
+ *
+ * Возвращает NULL до успешной инициализации.
+ */
 lv_display_t *display_get(void);
 
-// Bus I2C de a bordo (compartido con RTC/IMU/PMU). El SEN66 NO va aqui.
+/**
+ * @brief Возвращает общую I2C-шину платы.
+ *
+ * Используется RTC, IMU, PMU и аудиокодеком.
+ * SEN66 подключён к отдельной шине.
+ *
+ * Шина принадлежит display-модулю и существует до выключения устройства.
+ */
 i2c_master_bus_handle_t display_i2c_bus(void);
 
-// Brillo 0..255 por comando de panel 0x51 (esta placa no tiene PWM de
-// retroiluminacion). 0 apaga del todo.
+/**
+ * @brief Управляет яркостью AMOLED.
+ *
+ * level == 0 полностью выключает вывод изображения.
+ * level > 0 включает дисплей и устанавливает яркость командой 0x51.
+ */
 void display_set_brightness(uint8_t level);

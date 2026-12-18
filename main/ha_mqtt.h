@@ -1,26 +1,50 @@
-// Publicacion a Home Assistant por MQTT con autodescubrimiento.
-//
-// Al conectar publica un mensaje de descubrimiento retenido por cada metrica
-// bajo <prefijo>/sensor/<id>/<clave>/config, de modo que el aparato aparece
-// solo en HA como un unico dispositivo con todas sus entidades. El estado va
-// en un unico JSON a <id>/state y la disponibilidad (con LWT) a <id>/status.
+
 #pragma once
 
 #include <stdbool.h>
 
 #include "air.h"
 
+/**
+ * @brief Запускает MQTT-клиент и Home Assistant discovery.
+ *
+ * Если mqtt_uri не настроен, функция ничего не делает.
+ * Повторный вызов при работающем клиенте безопасен.
+ */
 void ha_mqtt_start(void);
 
+/**
+ * @brief Останавливает MQTT-клиент.
+ *
+ * Перед остановкой пытается отправить retained availability=offline
+ * и дождаться подтверждения QoS 1.
+ *
+ * Не вызывать из MQTT event callback.
+ */
 void ha_mqtt_stop(void);
 
+/**
+ * @brief Возвращает состояние подключения к MQTT broker.
+ */
 bool ha_mqtt_connected(void);
 
-// Publica la muestra actual. No bloquea (encola en el cliente MQTT).
-// No publica nada si el aparato esta marcado como no disponible.
-void ha_mqtt_publish(const air_sample_t *s);
+/**
+ * @brief Публикует текущую выборку датчика.
+ *
+ * Функция не ждёт сетевую отправку: сообщение помещается в MQTT outbox.
+ * Если клиент отключён, устройство недоступно или outbox заполнен,
+ * публикация может быть пропущена.
+ *
+ * Метрики с невалидными значениями в JSON не включаются.
+ */
+void ha_mqtt_publish(const air_sample_t *sample);
 
-// Marca el aparato como disponible o no. Sin esto, si el sensor deja de
-// responder, Home Assistant seguiria enseñando el ultimo valor conocido como
-// si fuera de ahora mismo: datos rancios disfrazados de frescos.
+/**
+ * @brief Управляет availability устройства в Home Assistant.
+ *
+ * true  -> online
+ * false -> offline
+ *
+ * Состояние сохраняется даже в том случае, если MQTT пока отключён.
+ */
 void ha_mqtt_set_available(bool available);

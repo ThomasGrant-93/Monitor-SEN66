@@ -1,126 +1,893 @@
+
 #include "settings.h"
 
+#include <ctype.h>
+#include <stddef.h>
 #include <string.h>
 
-#include "esp_check.h"
 #include "esp_log.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/portmacro.h"
+
+
+#define NVS_NS              "sen66"
+
+#define NVS_KEY             "cfg"
+#define NVS_KEY_VERSION     "ver"
+#define NVS_KEY_VOC         "voc"
+
+#define CFG_VERSION         1U
+
+#define PAGE_MASK_ALL       ((uint8_t)((1U << SETTINGS_PAGES) - 1U))
+
+#define SETTINGS_MIN_BLOB_SIZE \
+    (offsetof(settings_t, pages_mask) + sizeof(((settings_t *)0)->pages_mask))
+
+
 static const char *TAG = "settings";
 
-#define NVS_NS   "sen66"
-#define NVS_KEY  "cfg"
-// Subir esta version invalida lo guardado y vuelve a los valores por defecto.
-#define CFG_VERSION 1
-
 static settings_t s_cfg;
+static bool s_cfg_initialized;
 
-void settings_defaults(settings_t *s) {
-    memset(s, 0, sizeof(*s));
-    strcpy(s->mqtt_prefix, "homeassistant");
-    strcpy(s->device_name, "Monitor SEN66");
-    // Espana peninsular; el cambio de horario lo hace la libc sola.
-    strcpy(s->tz, "CET-1CEST,M3.5.0,M10.5.0/3");
-    strcpy(s->ntp, "pool.ntp.org");
-    s->brightness = 180;
-    s->night_brightness = 20;
-    s->screen_timeout_s = 0; // por defecto siempre encendida: es un monitor
-    s->page_dwell_s = 12;
-    s->pages_mask = (1 << SETTINGS_PAGES) - 1;
-    s->chart_span_min = 60;
-    s->temp_offset_dc = 0;
-    s->altitude_m = 0;
-    s->co2_asc = true;
-    s->alarm_enabled = true;
-    s->alarm_co2_ppm = 1200;
-    s->alarm_clear_ppm = 1000; // histeresis: no pita cada vez que roza el umbral
-    s->alarm_volume = 60;
-    strcpy(s->lang, "en");
-    // Medido (09-09-2026), no supuesto: dos anclajes separados 10 dB contra
-    // una app de sonometro del movil dieron 112,4 y 112,2. Que las dos cifras
-    // coincidan es lo que importa: el desvio es un desplazamiento constante,
-    // no una pendiente, asi que una sola constante vale para todo el rango.
-    // La referencia es un movil, no un sonometro de clase 2, de modo que el
-    // cero puede estar corrido un par de dB para todos por igual; la ganancia
-    // del ES7210 esta fijada en el driver, asi que el valor vale placa a placa.
-    s->noise_offset_db = 112;
+static bool s_nvs_ready;
+
+
+/*
+ * Lazy initialization of the mutex.
+ *
+ * The critical section protects only mutex creation.
+ * NVS operations themselves are performed under a FreeRTOS mutex.
+ */
+static portMUX_TYPE s_mutex_guard = portMUX_INITIALIZER_UNLOCKED;
+static SemaphoreHandle_t s_mutex;
+
+
+static SemaphoreHandle_t settings_mutex_get(void)
+{
+    SemaphoreHandle_t mutex;
+
+    portENTER_CRITICAL(&s_mutex_guard);
+    mutex = s_mutex;
+    portEXIT_CRITICAL(&s_mutex_guard);
+
+    if (mutex != NULL) {
+        return mutex;
+    }
+
+    SemaphoreHandle_t candidate = xSemaphoreCreateMutex();
+
+    if (candidate == NULL) {
+        return NULL;
+    }
+
+    portENTER_CRITICAL(&s_mutex_guard);
+
+    if (s_mutex == NULL) {
+        s_mutex = candidate;
+    }
+
+    mutex = s_mutex;
+
+    portEXIT_CRITICAL(&s_mutex_guard);
+
+    if (candidate != mutex) {
+        vSemaphoreDelete(candidate);
+    }
+
+    return mutex;
 }
 
-esp_err_t settings_load(void) {
-    settings_defaults(&s_cfg);
 
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        err = nvs_flash_init();
-    }
-    ESP_RETURN_ON_ERROR(err, TAG, "nvs init");
+static esp_err_t settings_lock(void)
+{
+    SemaphoreHandle_t mutex = settings_mutex_get();
 
-    nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) {
-        ESP_LOGI(TAG, "sin configuracion guardada, usando valores por defecto");
-        return ESP_OK;
+    if (mutex == NULL) {
+        return ESP_ERR_NO_MEM;
     }
 
-    uint8_t ver = 0;
-    // Partimos de los valores por defecto y dejamos que lo guardado los pise.
-    // Aceptamos blobs MAS CORTOS que la estructura actual: mientras los campos
-    // nuevos se anadan siempre al final, actualizar el firmware no obliga a
-    // reconfigurar la red y el broker, que es lo que pasaba antes.
-    settings_t tmp = s_cfg;
-    size_t len = sizeof(tmp);
-    if (nvs_get_u8(h, "ver", &ver) == ESP_OK && ver == CFG_VERSION &&
-        nvs_get_blob(h, NVS_KEY, &tmp, &len) == ESP_OK && len <= sizeof(tmp)) {
-        if (len < sizeof(tmp)) {
-            ESP_LOGI(TAG, "configuracion de una version anterior (%u de %u bytes):"
-                     " los campos nuevos quedan por defecto",
-                     (unsigned) len, (unsigned) sizeof(tmp));
-            // La pagina de ruido es nueva. Quien tenia TODAS las paginas
-            // activas (mascara 31, las cinco de entonces) las quiere todas,
-            // asi que se le anade; quien habia quitado alguna se respeta.
-            if (tmp.pages_mask == 0x1F) tmp.pages_mask = (1 << SETTINGS_PAGES) - 1;
-        }
-        s_cfg = tmp;
-        ESP_LOGI(TAG, "configuracion cargada (wifi='%s', mqtt='%s')",
-                 s_cfg.wifi_ssid, s_cfg.mqtt_uri);
-    } else {
-        ESP_LOGW(TAG, "configuracion incompatible (v%u), volviendo a los valores por defecto", ver);
+    if (xSemaphoreTake(mutex, portMAX_DELAY) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
     }
-    nvs_close(h);
+
     return ESP_OK;
 }
 
-esp_err_t settings_save(void) {
-    nvs_handle_t h;
-    ESP_RETURN_ON_ERROR(nvs_open(NVS_NS, NVS_READWRITE, &h), TAG, "open");
-    esp_err_t err = nvs_set_blob(h, NVS_KEY, &s_cfg, sizeof(s_cfg));
-    if (err == ESP_OK) err = nvs_set_u8(h, "ver", CFG_VERSION);
-    if (err == ESP_OK) err = nvs_commit(h);
-    nvs_close(h);
-    if (err == ESP_OK) ESP_LOGI(TAG, "configuracion guardada");
+
+static void settings_unlock(void)
+{
+    SemaphoreHandle_t mutex = settings_mutex_get();
+
+    if (mutex != NULL) {
+        xSemaphoreGive(mutex);
+    }
+}
+
+
+static void copy_string(
+    char *dst,
+    size_t dst_size,
+    const char *src
+) {
+    if (dst == NULL || dst_size == 0U) {
+        return;
+    }
+
+    if (src == NULL) {
+        dst[0] = '\0';
+        return;
+    }
+
+    size_t len = strlen(src);
+
+    if (len >= dst_size) {
+        len = dst_size - 1U;
+    }
+
+    memcpy(dst, src, len);
+    dst[len] = '\0';
+}
+
+
+static void settings_ensure_defaults_locked(void)
+{
+    if (!s_cfg_initialized) {
+        settings_defaults(&s_cfg);
+        s_cfg_initialized = true;
+    }
+}
+
+
+/*
+ * Initialize the default NVS partition.
+ *
+ * Intentionally does not erase NVS automatically.
+ */
+static esp_err_t settings_nvs_init_locked(void)
+{
+    if (s_nvs_ready) {
+        return ESP_OK;
+    }
+
+    esp_err_t err = nvs_flash_init();
+
+    if (err == ESP_OK) {
+        s_nvs_ready = true;
+        return ESP_OK;
+    }
+
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES) {
+        ESP_LOGE(
+            TAG,
+            "NVS has no free pages. Automatic erase is disabled."
+        );
+    } else if (err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGE(
+            TAG,
+            "NVS contains data from a newer format. "
+            "Automatic erase is disabled."
+        );
+    } else {
+        ESP_LOGE(
+            TAG,
+            "NVS initialization failed: %s",
+            esp_err_to_name(err)
+        );
+    }
+
     return err;
 }
 
-settings_t *settings_get(void) { return &s_cfg; }
 
-#define NVS_KEY_VOC "voc_state"
+static bool string_has_control_chars(const char *str)
+{
+    if (str == NULL) {
+        return true;
+    }
 
-esp_err_t settings_save_voc_state(const void *state, size_t len) {
-    nvs_handle_t h;
-    ESP_RETURN_ON_ERROR(nvs_open(NVS_NS, NVS_READWRITE, &h), TAG, "open");
-    esp_err_t err = nvs_set_blob(h, NVS_KEY_VOC, state, len);
-    if (err == ESP_OK) err = nvs_commit(h);
-    nvs_close(h);
+    for (size_t i = 0U; str[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)str[i];
+
+        if (c < 0x20U || c == 0x7FU) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+
+static bool mqtt_prefix_valid(const char *prefix)
+{
+    if (prefix == NULL || prefix[0] == '\0') {
+        return false;
+    }
+
+    for (size_t i = 0U; prefix[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)prefix[i];
+
+        /*
+         * MQTT wildcards are not valid in a topic name
+         * used as a discovery prefix.
+         */
+        if (c == '#' || c == '+') {
+            return false;
+        }
+
+        if (c < 0x20U || c == 0x7FU) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+
+static bool language_valid(const char *lang)
+{
+    if (lang == NULL || lang[0] == '\0') {
+        return false;
+    }
+
+    size_t len = strlen(lang);
+
+    if (len == 0U || len > 3U) {
+        return false;
+    }
+
+    for (size_t i = 0U; i < len; i++) {
+        unsigned char c = (unsigned char)lang[i];
+
+        if (!isalnum(c) && c != '-') {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+
+/*
+ * Normalize settings loaded from NVS or supplied by a caller.
+ *
+ * This function never accesses global state and must be called
+ * with a writable settings structure.
+ */
+static void settings_sanitize(settings_t *s)
+{
+    if (s == NULL) {
+        return;
+    }
+
+    /*
+     * Ensure that all fixed-size strings are terminated.
+     */
+    s->wifi_ssid[sizeof(s->wifi_ssid) - 1U] = '\0';
+    s->wifi_pass[sizeof(s->wifi_pass) - 1U] = '\0';
+
+    s->mqtt_uri[sizeof(s->mqtt_uri) - 1U] = '\0';
+    s->mqtt_user[sizeof(s->mqtt_user) - 1U] = '\0';
+    s->mqtt_pass[sizeof(s->mqtt_pass) - 1U] = '\0';
+    s->mqtt_prefix[sizeof(s->mqtt_prefix) - 1U] = '\0';
+
+    s->device_name[sizeof(s->device_name) - 1U] = '\0';
+    s->tz[sizeof(s->tz) - 1U] = '\0';
+    s->ntp[sizeof(s->ntp) - 1U] = '\0';
+
+    s->lang[sizeof(s->lang) - 1U] = '\0';
+
+    /*
+     * Default values for mandatory strings.
+     */
+    if (s->mqtt_prefix[0] == '\0' ||
+        !mqtt_prefix_valid(s->mqtt_prefix)) {
+        copy_string(
+            s->mqtt_prefix,
+            sizeof(s->mqtt_prefix),
+            "homeassistant"
+        );
+    }
+
+    if (s->device_name[0] == '\0' ||
+        string_has_control_chars(s->device_name)) {
+        copy_string(
+            s->device_name,
+            sizeof(s->device_name),
+            "Monitor SEN66"
+        );
+    }
+
+    if (s->tz[0] == '\0' ||
+        string_has_control_chars(s->tz)) {
+        copy_string(
+            s->tz,
+            sizeof(s->tz),
+            "CET-1CEST,M3.5.0,M10.5.0/3"
+        );
+    }
+
+    if (s->ntp[0] == '\0' ||
+        string_has_control_chars(s->ntp)) {
+        copy_string(
+            s->ntp,
+            sizeof(s->ntp),
+            "pool.ntp.org"
+        );
+    }
+
+    if (!language_valid(s->lang)) {
+        copy_string(s->lang, sizeof(s->lang), "en");
+    }
+
+    /*
+     * Page mask.
+     */
+    s->pages_mask &= PAGE_MASK_ALL;
+
+    if (s->pages_mask == 0U) {
+        s->pages_mask = PAGE_MASK_ALL;
+    }
+
+    if (s->page_dwell_s > 3600U) {
+        s->page_dwell_s = 12U;
+    }
+
+    /*
+     * History chart range.
+     */
+    if (s->chart_span_min == 0U ||
+        s->chart_span_min > 1440U) {
+        s->chart_span_min = 60U;
+    }
+
+    /*
+     * Sensor altitude.
+     */
+    if (s->altitude_m > 10000U) {
+        s->altitude_m = 0U;
+    }
+
+    /*
+     * CO2 alarm thresholds.
+     */
+    if (s->alarm_co2_ppm < 400U ||
+        s->alarm_co2_ppm > 10000U ||
+        s->alarm_clear_ppm < 400U ||
+        s->alarm_clear_ppm >= s->alarm_co2_ppm) {
+
+        s->alarm_co2_ppm = 1200U;
+        s->alarm_clear_ppm = 1000U;
+    }
+
+    if (s->alarm_volume > 100U) {
+        s->alarm_volume = 60U;
+    }
+
+    /*
+     * Noise calibration.
+     */
+    if (s->noise_offset_db < 0 ||
+        s->noise_offset_db > 200) {
+        s->noise_offset_db = 112;
+    }
+}
+
+
+/* -------------------------------------------------------------------------- */
+/* Defaults                                                                   */
+/* -------------------------------------------------------------------------- */
+
+void settings_defaults(settings_t *s)
+{
+    if (s == NULL) {
+        return;
+    }
+
+    memset(s, 0, sizeof(*s));
+
+    copy_string(
+        s->mqtt_prefix,
+        sizeof(s->mqtt_prefix),
+        "homeassistant"
+    );
+
+    copy_string(
+        s->device_name,
+        sizeof(s->device_name),
+        "Monitor SEN66"
+    );
+
+    copy_string(
+        s->tz,
+        sizeof(s->tz),
+        "CET-1CEST,M3.5.0,M10.5.0/3"
+    );
+
+    copy_string(
+        s->ntp,
+        sizeof(s->ntp),
+        "pool.ntp.org"
+    );
+
+    s->brightness = 180U;
+    s->night_brightness = 20U;
+
+    s->screen_timeout_s = 0U;
+    s->page_dwell_s = 12U;
+
+    s->pages_mask = PAGE_MASK_ALL;
+    s->chart_span_min = 60U;
+
+    s->temp_offset_dc = 0;
+    s->altitude_m = 0U;
+
+    s->co2_asc = true;
+
+    s->alarm_enabled = true;
+    s->alarm_co2_ppm = 1200U;
+    s->alarm_clear_ppm = 1000U;
+    s->alarm_volume = 60U;
+
+    s->last_fan_clean = 0U;
+
+    copy_string(s->lang, sizeof(s->lang), "en");
+
+    s->noise_offset_db = 112;
+}
+
+
+/* -------------------------------------------------------------------------- */
+/* Load                                                                       */
+/* -------------------------------------------------------------------------- */
+
+esp_err_t settings_load(void)
+{
+    esp_err_t err = settings_lock();
+
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    settings_defaults(&s_cfg);
+    s_cfg_initialized = true;
+
+    err = settings_nvs_init_locked();
+
+    if (err != ESP_OK) {
+        settings_unlock();
+        return err;
+    }
+
+    nvs_handle_t handle;
+
+    err = nvs_open(NVS_NS, NVS_READONLY, &handle);
+
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGI(TAG, "No saved settings, using defaults");
+        settings_unlock();
+        return ESP_OK;
+    }
+
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "Unable to open NVS namespace: %s",
+            esp_err_to_name(err)
+        );
+
+        settings_unlock();
+        return err;
+    }
+
+    uint32_t version = 0U;
+
+    err = nvs_get_u32(handle, NVS_KEY_VERSION, &version);
+
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        /*
+         * Distinguish a completely empty namespace from
+         * an incomplete or inconsistent configuration.
+         */
+        size_t existing_len = 0U;
+
+        esp_err_t blob_err = nvs_get_blob(
+            handle,
+            NVS_KEY,
+            NULL,
+            &existing_len
+        );
+
+        nvs_close(handle);
+
+        if (blob_err == ESP_ERR_NVS_NOT_FOUND) {
+            ESP_LOGI(TAG, "No saved settings, using defaults");
+            settings_unlock();
+            return ESP_OK;
+        }
+
+        ESP_LOGE(
+            TAG,
+            "Settings blob exists but version key is missing"
+        );
+
+        settings_unlock();
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "Unable to read settings version: %s",
+            esp_err_to_name(err)
+        );
+
+        nvs_close(handle);
+        settings_unlock();
+        return err;
+    }
+
+    if (version != CFG_VERSION) {
+        ESP_LOGE(
+            TAG,
+            "Unsupported settings version: %lu (expected %u)",
+            (unsigned long)version,
+            (unsigned int)CFG_VERSION
+        );
+
+        nvs_close(handle);
+        settings_unlock();
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+
+    /*
+     * Start from defaults so fields appended to an older
+     * structure retain their default values.
+     */
+    settings_t tmp;
+    settings_defaults(&tmp);
+
+    size_t len = sizeof(tmp);
+
+    err = nvs_get_blob(
+        handle,
+        NVS_KEY,
+        &tmp,
+        &len
+    );
+
+    nvs_close(handle);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "Unable to read settings blob: %s",
+            esp_err_to_name(err)
+        );
+
+        settings_unlock();
+        return err;
+    }
+
+    if (len < SETTINGS_MIN_BLOB_SIZE || len > sizeof(tmp)) {
+        ESP_LOGE(
+            TAG,
+            "Invalid settings blob size: %zu",
+            len
+        );
+
+        settings_unlock();
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    if (len < sizeof(tmp)) {
+        ESP_LOGW(
+            TAG,
+            "Settings blob is smaller than current structure "
+            "(%zu/%zu bytes); missing fields use defaults",
+            len,
+            sizeof(tmp)
+        );
+    }
+
+    /*
+     * Migration:
+     * previous firmware versions exposed five pages.
+     * 0x1F represented all five pages enabled.
+     */
+    if (tmp.pages_mask == 0x1FU) {
+        tmp.pages_mask = PAGE_MASK_ALL;
+    }
+
+    settings_sanitize(&tmp);
+
+    s_cfg = tmp;
+    s_cfg_initialized = true;
+
+    ESP_LOGI(
+        TAG,
+        "Settings loaded successfully (%zu bytes)",
+        len
+    );
+
+    settings_unlock();
+
+    return ESP_OK;
+}
+
+
+/* -------------------------------------------------------------------------- */
+/* Save                                                                       */
+/* -------------------------------------------------------------------------- */
+
+esp_err_t settings_save(void)
+{
+    esp_err_t err = settings_lock();
+
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    settings_ensure_defaults_locked();
+
+    settings_t tmp = s_cfg;
+    settings_sanitize(&tmp);
+
+    /*
+     * Keep RAM consistent with the normalized structure.
+     */
+    s_cfg = tmp;
+
+    err = settings_nvs_init_locked();
+
+    if (err != ESP_OK) {
+        settings_unlock();
+        return err;
+    }
+
+    nvs_handle_t handle;
+
+    err = nvs_open(NVS_NS, NVS_READWRITE, &handle);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "Unable to open NVS for writing: %s",
+            esp_err_to_name(err)
+        );
+
+        settings_unlock();
+        return err;
+    }
+
+    err = nvs_set_blob(
+        handle,
+        NVS_KEY,
+        &tmp,
+        sizeof(tmp)
+    );
+
+    if (err == ESP_OK) {
+        err = nvs_set_u32(
+            handle,
+            NVS_KEY_VERSION,
+            CFG_VERSION
+        );
+    }
+
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+
+    nvs_close(handle);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "Unable to save settings: %s",
+            esp_err_to_name(err)
+        );
+    } else {
+        ESP_LOGI(TAG, "Settings saved");
+    }
+
+    settings_unlock();
+
     return err;
 }
 
-esp_err_t settings_load_voc_state(void *state, size_t len) {
-    nvs_handle_t h;
-    ESP_RETURN_ON_ERROR(nvs_open(NVS_NS, NVS_READONLY, &h), TAG, "open");
-    size_t got = len;
-    esp_err_t err = nvs_get_blob(h, NVS_KEY_VOC, state, &got);
-    nvs_close(h);
-    if (err == ESP_OK && got != len) return ESP_ERR_INVALID_SIZE;
+
+/* -------------------------------------------------------------------------- */
+/* Access                                                                     */
+/* -------------------------------------------------------------------------- */
+
+settings_t *settings_get(void)
+{
+    if (settings_lock() != ESP_OK) {
+        return &s_cfg;
+    }
+
+    settings_ensure_defaults_locked();
+
+    settings_unlock();
+
+    /*
+     * Legacy API: the returned pointer is not protected
+     * after this function returns.
+     */
+    return &s_cfg;
+}
+
+
+esp_err_t settings_snapshot(settings_t *out)
+{
+    if (out == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    esp_err_t err = settings_lock();
+
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    settings_ensure_defaults_locked();
+
+    *out = s_cfg;
+
+    settings_unlock();
+
+    return ESP_OK;
+}
+
+
+esp_err_t settings_set(const settings_t *settings)
+{
+    if (settings == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    settings_t tmp = *settings;
+    settings_sanitize(&tmp);
+
+    esp_err_t err = settings_lock();
+
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    s_cfg = tmp;
+    s_cfg_initialized = true;
+
+    settings_unlock();
+
+    return ESP_OK;
+}
+
+
+/* -------------------------------------------------------------------------- */
+/* VOC state                                                                  */
+/* -------------------------------------------------------------------------- */
+
+esp_err_t settings_save_voc_state(
+    const void *state,
+    size_t len
+) {
+    if (state == NULL || len == 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    esp_err_t err = settings_lock();
+
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    err = settings_nvs_init_locked();
+
+    if (err != ESP_OK) {
+        settings_unlock();
+        return err;
+    }
+
+    nvs_handle_t handle;
+
+    err = nvs_open(NVS_NS, NVS_READWRITE, &handle);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "Unable to open NVS for VOC state: %s",
+            esp_err_to_name(err)
+        );
+
+        settings_unlock();
+        return err;
+    }
+
+    err = nvs_set_blob(
+        handle,
+        NVS_KEY_VOC,
+        state,
+        len
+    );
+
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+
+    nvs_close(handle);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "Unable to save VOC state: %s",
+            esp_err_to_name(err)
+        );
+    }
+
+    settings_unlock();
+
+    return err;
+}
+
+
+esp_err_t settings_load_voc_state(
+    void *state,
+    size_t len
+) {
+    if (state == NULL || len == 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    esp_err_t err = settings_lock();
+
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    err = settings_nvs_init_locked();
+
+    if (err != ESP_OK) {
+        settings_unlock();
+        return err;
+    }
+
+    nvs_handle_t handle;
+
+    err = nvs_open(NVS_NS, NVS_READONLY, &handle);
+
+    if (err != ESP_OK) {
+        settings_unlock();
+        return err;
+    }
+
+    size_t stored_len = len;
+
+    err = nvs_get_blob(
+        handle,
+        NVS_KEY_VOC,
+        state,
+        &stored_len
+    );
+
+    nvs_close(handle);
+
+    if (err == ESP_OK && stored_len != len) {
+        ESP_LOGE(
+            TAG,
+            "VOC state size mismatch: stored=%zu expected=%zu",
+            stored_len,
+            len
+        );
+
+        err = ESP_ERR_INVALID_SIZE;
+    }
+
+    settings_unlock();
+
     return err;
 }
