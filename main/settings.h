@@ -57,6 +57,23 @@ void settings_defaults(settings_t *settings);
 
 
 /*
+ * Проверка строки POSIX TZ.
+ *
+ * Accepta las cadenas ya usadas por el proyecto y variantes POSIX válidas
+ * sin caracteres de control.
+ */
+bool settings_timezone_valid(const char *tz);
+
+
+/*
+ * Aplicación del TZ al proceso actual.
+ *
+ * Solo afecta a la representación local del tiempo; no toca RTC ni UTC.
+ */
+esp_err_t settings_apply_timezone(const char *tz);
+
+
+/*
  * Загрузка настроек из NVS.
  *
  * При отсутствии сохранённой конфигурации возвращает ESP_OK

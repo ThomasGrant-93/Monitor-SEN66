@@ -1044,10 +1044,9 @@ void app_main(void)
     ESP_ERROR_CHECK(settings_snapshot(&cfg));
 
     i18n_set_lang(i18n_lang_from_code(cfg.lang));
-    if (setenv("TZ", cfg.tz, 1) != 0) {
+    if (settings_apply_timezone(cfg.tz) != ESP_OK) {
         ESP_LOGW(TAG, "Unable to set timezone; using system default");
     }
-    tzset();
     s_noise_offset_db = cfg.noise_offset_db;
 
     s_state_lock = xSemaphoreCreateMutex();

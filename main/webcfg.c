@@ -90,6 +90,7 @@ static const char k_page[] =
         "<option value='CET-1CEST,M3.5.0,M10.5.0/3'>Mainland Spain and the Balearic Islands</option>\n"
         "<option value='WET0WEST,M3.5.0/1,M10.5.0'>Canary Islands</option>\n"
         "<option value='CET-1CEST,M3.5.0,M10.5.0/3'>Central Europe</option>\n"
+        "<option value='MSK-3'>Moscow (Europe/Moscow, UTC+03:00)</option>\n"
         "<option value='GMT0BST,M3.5.0/1,M10.5.0'>United Kingdom</option>\n"
         "<option value='EST5EDT,M3.2.0,M11.1.0'>New York</option>\n"
         "<option value='UTC0'>UTC</option>\n"
@@ -413,52 +414,74 @@ static esp_err_t h_settings_post(httpd_req_t *req) {
         return ESP_FAIL;
     }
 
-    settings_t *c = settings_get();
-    copy_str(root, "wifi_ssid", c->wifi_ssid, sizeof(c->wifi_ssid), false);
-    copy_str(root, "wifi_pass", c->wifi_pass, sizeof(c->wifi_pass), true);
-    copy_str(root, "mqtt_uri", c->mqtt_uri, sizeof(c->mqtt_uri), false);
-    copy_str(root, "mqtt_user", c->mqtt_user, sizeof(c->mqtt_user), false);
-    copy_str(root, "mqtt_pass", c->mqtt_pass, sizeof(c->mqtt_pass), true);
-    copy_str(root, "mqtt_prefix", c->mqtt_prefix, sizeof(c->mqtt_prefix), true);
-    copy_str(root, "device_name", c->device_name, sizeof(c->device_name), true);
-    copy_str(root, "lang", c->lang, sizeof(c->lang), true);
-    copy_str(root, "tz", c->tz, sizeof(c->tz), true);
-    copy_str(root, "ntp", c->ntp, sizeof(c->ntp), true);
+    settings_t cfg;
+    if (settings_snapshot(&cfg) != ESP_OK) {
+        cJSON_Delete(root);
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no se pudieron leer los ajustes");
+        return ESP_FAIL;
+    }
+
+    copy_str(root, "wifi_ssid", cfg.wifi_ssid, sizeof(cfg.wifi_ssid), false);
+    copy_str(root, "wifi_pass", cfg.wifi_pass, sizeof(cfg.wifi_pass), true);
+    copy_str(root, "mqtt_uri", cfg.mqtt_uri, sizeof(cfg.mqtt_uri), false);
+    copy_str(root, "mqtt_user", cfg.mqtt_user, sizeof(cfg.mqtt_user), false);
+    copy_str(root, "mqtt_pass", cfg.mqtt_pass, sizeof(cfg.mqtt_pass), true);
+    copy_str(root, "mqtt_prefix", cfg.mqtt_prefix, sizeof(cfg.mqtt_prefix), true);
+    copy_str(root, "device_name", cfg.device_name, sizeof(cfg.device_name), true);
+    copy_str(root, "lang", cfg.lang, sizeof(cfg.lang), true);
+    copy_str(root, "tz", cfg.tz, sizeof(cfg.tz), true);
+    copy_str(root, "ntp", cfg.ntp, sizeof(cfg.ntp), true);
+
+    if (!settings_timezone_valid(cfg.tz)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid time zone");
+        cJSON_Delete(root);
+        return ESP_FAIL;
+    }
 
     double d;
-    if (get_num(root, "brightness", &d)) c->brightness = (uint8_t)(d < 1 ? 1 : (d > 255 ? 255 : d));
-    if (get_num(root, "night_brightness", &d)) c->night_brightness = (uint8_t)(d < 0 ? 0 : (d > 255 ? 255 : d));
-    if (get_num(root, "screen_timeout_s", &d)) c->screen_timeout_s = (uint16_t)(d < 0 ? 0 : d);
-    if (get_num(root, "page_dwell_s", &d)) c->page_dwell_s = (uint16_t)(d < 0 ? 0 : d);
-    if (get_num(root, "chart_span_min", &d)) c->chart_span_min = (uint16_t)(d < 5 ? 5 : (d > 1440 ? 1440 : d));
-    if (get_num(root, "pages_mask", &d)) c->pages_mask = (uint8_t)(d < 1 ? 1 : (d > 63 ? 63 : d));
-    if (get_num(root, "temp_offset", &d)) c->temp_offset_dc = (int16_t) lrint(d * 10.0);
-    if (get_num(root, "altitude_m", &d)) c->altitude_m = (uint16_t)(d < 0 ? 0 : (d > 3000 ? 3000 : d));
-    if (get_num(root, "co2_asc", &d)) c->co2_asc = (d != 0);
-    if (get_num(root, "alarm_enabled", &d)) c->alarm_enabled = (d != 0);
-    if (get_num(root, "alarm_co2_ppm", &d)) c->alarm_co2_ppm = (uint16_t)(d < 400 ? 400 : (d > 5000 ? 5000 : d));
-    if (get_num(root, "alarm_clear_ppm", &d)) c->alarm_clear_ppm = (uint16_t)(d < 400 ? 400 : (d > 5000 ? 5000 : d));
-    if (get_num(root, "alarm_volume", &d)) c->alarm_volume = (uint8_t)(d < 0 ? 0 : (d > 100 ? 100 : d));
-    if (get_num(root, "noise_offset_db", &d)) c->noise_offset_db = (int16_t)(d < 0 ? 0 : (d > 200 ? 200 : d));
+    if (get_num(root, "brightness", &d)) cfg.brightness = (uint8_t)(d < 1 ? 1 : (d > 255 ? 255 : d));
+    if (get_num(root, "night_brightness", &d)) cfg.night_brightness = (uint8_t)(d < 0 ? 0 : (d > 255 ? 255 : d));
+    if (get_num(root, "screen_timeout_s", &d)) cfg.screen_timeout_s = (uint16_t)(d < 0 ? 0 : d);
+    if (get_num(root, "page_dwell_s", &d)) cfg.page_dwell_s = (uint16_t)(d < 0 ? 0 : d);
+    if (get_num(root, "chart_span_min", &d)) cfg.chart_span_min = (uint16_t)(d < 5 ? 5 : (d > 1440 ? 1440 : d));
+    if (get_num(root, "pages_mask", &d)) cfg.pages_mask = (uint8_t)(d < 1 ? 1 : (d > 63 ? 63 : d));
+    if (get_num(root, "temp_offset", &d)) cfg.temp_offset_dc = (int16_t) lrint(d * 10.0);
+    if (get_num(root, "altitude_m", &d)) cfg.altitude_m = (uint16_t)(d < 0 ? 0 : (d > 3000 ? 3000 : d));
+    if (get_num(root, "co2_asc", &d)) cfg.co2_asc = (d != 0);
+    if (get_num(root, "alarm_enabled", &d)) cfg.alarm_enabled = (d != 0);
+    if (get_num(root, "alarm_co2_ppm", &d)) cfg.alarm_co2_ppm = (uint16_t)(d < 400 ? 400 : (d > 5000 ? 5000 : d));
+    if (get_num(root, "alarm_clear_ppm", &d)) cfg.alarm_clear_ppm = (uint16_t)(d < 400 ? 400 : (d > 5000 ? 5000 : d));
+    if (get_num(root, "alarm_volume", &d)) cfg.alarm_volume = (uint8_t)(d < 0 ? 0 : (d > 100 ? 100 : d));
+    if (get_num(root, "noise_offset_db", &d)) cfg.noise_offset_db = (int16_t)(d < 0 ? 0 : (d > 200 ? 200 : d));
     cJSON_Delete(root);
 
     // La histeresis solo existe si el umbral de callar queda POR DEBAJO del de
     // avisar. Igualados o al reves, el aviso se dispararia y se cancelaria en
     // la misma muestra: mejor corregirlo aqui que dejar el aparato pitando.
-    if (c->alarm_clear_ppm >= c->alarm_co2_ppm) {
-        c->alarm_clear_ppm = (c->alarm_co2_ppm > 500) ? c->alarm_co2_ppm - 200 : 400;
+    if (cfg.alarm_clear_ppm >= cfg.alarm_co2_ppm) {
+        cfg.alarm_clear_ppm = (cfg.alarm_co2_ppm > 500) ? cfg.alarm_co2_ppm - 200 : 400;
         ESP_LOGW(TAG, "umbral de rearme por encima del de aviso: bajado a %u ppm",
-                 c->alarm_clear_ppm);
+                 cfg.alarm_clear_ppm);
     }
 
-    display_set_brightness(c->brightness); // esto si se nota al instante
-    sound_set_volume(c->alarm_volume); // para que el boton de prueba use el nuevo
+    display_set_brightness(cfg.brightness); // esto si se nota al instante
+    sound_set_volume(cfg.alarm_volume); // para que el boton de prueba use el nuevo
+
+    if (settings_set(&cfg) != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no se pudieron aplicar los ajustes");
+        return ESP_FAIL;
+    }
 
     esp_err_t err = settings_save();
     if (err != ESP_OK) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no se pudo guardar");
         return ESP_FAIL;
     }
+
+    if (settings_apply_timezone(cfg.tz) != ESP_OK) {
+        ESP_LOGW(TAG, "Timezone update will take effect after reboot");
+    }
+
     httpd_resp_sendstr(req, "ok");
     // Reiniciar es la forma honesta de aplicar red, MQTT, paginas y ajustes
     // del sensor de una vez, sin medio estado a medias.

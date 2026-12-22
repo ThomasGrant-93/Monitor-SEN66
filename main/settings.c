@@ -3,7 +3,9 @@
 
 #include <ctype.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "esp_log.h"
 #include "nvs.h"
@@ -23,6 +25,9 @@
 #define CFG_VERSION         1U
 
 #define PAGE_MASK_ALL       ((uint8_t)((1U << SETTINGS_PAGES) - 1U))
+
+#define SETTINGS_TZ_DEFAULT \
+    "CET-1CEST,M3.5.0,M10.5.0/3"
 
 #define SETTINGS_MIN_BLOB_SIZE \
     (offsetof(settings_t, pages_mask) + sizeof(((settings_t *)0)->pages_mask))
@@ -130,6 +135,282 @@ static void copy_string(
 
     memcpy(dst, src, len);
     dst[len] = '\0';
+}
+
+
+static bool parse_uint(
+    const char **p,
+    unsigned min_digits,
+    unsigned max_digits,
+    unsigned min_value,
+    unsigned max_value,
+    unsigned *out)
+{
+    if (p == NULL || *p == NULL || out == NULL || min_digits == 0U ||
+        max_digits < min_digits) {
+        return false;
+    }
+
+    const char *s = *p;
+    unsigned value = 0U;
+    unsigned digits = 0U;
+
+    while (digits < max_digits && *s >= '0' && *s <= '9') {
+        value = value * 10U + (unsigned)(*s - '0');
+        s++;
+        digits++;
+    }
+
+    if (digits < min_digits || (*s >= '0' && *s <= '9')) {
+        return false;
+    }
+
+    if (value < min_value || value > max_value) {
+        return false;
+    }
+
+    *p = s;
+    *out = value;
+    return true;
+}
+
+
+static bool parse_tz_name(const char **p)
+{
+    if (p == NULL || *p == NULL) {
+        return false;
+    }
+
+    const char *s = *p;
+    unsigned len = 0U;
+
+    while ((*s >= 'A' && *s <= 'Z') || (*s >= 'a' && *s <= 'z')) {
+        s++;
+        len++;
+    }
+
+    if (len < 3U) {
+        return false;
+    }
+
+    *p = s;
+    return true;
+}
+
+
+static bool parse_tz_offset(const char **p)
+{
+    if (p == NULL || *p == NULL) {
+        return false;
+    }
+
+    const char *s = *p;
+
+    if (*s == '+' || *s == '-') {
+        s++;
+    }
+
+    unsigned hour;
+    if (!parse_uint(&s, 1U, 2U, 0U, 24U, &hour)) {
+        return false;
+    }
+    (void)hour;
+
+    if (*s == ':') {
+        s++;
+
+        unsigned minute;
+        if (!parse_uint(&s, 2U, 2U, 0U, 59U, &minute)) {
+            return false;
+        }
+        (void)minute;
+
+        if (*s == ':') {
+            s++;
+
+            unsigned second;
+            if (!parse_uint(&s, 2U, 2U, 0U, 59U, &second)) {
+                return false;
+            }
+            (void)second;
+        }
+    }
+
+    *p = s;
+    return true;
+}
+
+
+static bool parse_tz_time(const char **p)
+{
+    if (p == NULL || *p == NULL) {
+        return false;
+    }
+
+    const char *s = *p;
+
+    if (*s == '+' || *s == '-') {
+        s++;
+    }
+
+    unsigned hour;
+    if (!parse_uint(&s, 1U, 2U, 0U, 24U, &hour)) {
+        return false;
+    }
+    (void)hour;
+
+    if (*s == ':') {
+        s++;
+
+        unsigned minute;
+        if (!parse_uint(&s, 2U, 2U, 0U, 59U, &minute)) {
+            return false;
+        }
+        (void)minute;
+
+        if (*s == ':') {
+            s++;
+
+            unsigned second;
+            if (!parse_uint(&s, 2U, 2U, 0U, 59U, &second)) {
+                return false;
+            }
+            (void)second;
+        }
+    }
+
+    *p = s;
+    return true;
+}
+
+
+static bool parse_tz_rule(const char **p)
+{
+    if (p == NULL || *p == NULL) {
+        return false;
+    }
+
+    const char *s = *p;
+    unsigned value;
+
+    if (*s == 'M') {
+        s++;
+        if (!parse_uint(&s, 1U, 2U, 1U, 12U, &value) || *s != '.') {
+            return false;
+        }
+
+        s++;
+        if (!parse_uint(&s, 1U, 2U, 1U, 5U, &value) || *s != '.') {
+            return false;
+        }
+
+        s++;
+        if (!parse_uint(&s, 1U, 2U, 0U, 6U, &value)) {
+            return false;
+        }
+    } else if (*s == 'J') {
+        s++;
+        if (!parse_uint(&s, 1U, 3U, 1U, 365U, &value)) {
+            return false;
+        }
+    } else if (*s >= '0' && *s <= '9') {
+        if (!parse_uint(&s, 1U, 3U, 0U, 365U, &value)) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    if (*s == '/') {
+        s++;
+        if (!parse_tz_time(&s)) {
+            return false;
+        }
+    }
+
+    *p = s;
+    return true;
+}
+
+
+static bool timezone_valid(const char *tz)
+{
+    if (tz == NULL || tz[0] == '\0') {
+        return false;
+    }
+
+    for (const unsigned char *p = (const unsigned char *)tz; *p != '\0'; p++) {
+        if (*p < 0x20U || *p > 0x7EU) {
+            return false;
+        }
+    }
+
+    const char *p = tz;
+
+    if (!parse_tz_name(&p) || !parse_tz_offset(&p)) {
+        return false;
+    }
+
+    if (*p == '\0') {
+        return true;
+    }
+
+    if (!parse_tz_name(&p)) {
+        return false;
+    }
+
+    if (*p == '\0') {
+        return true;
+    }
+
+    if (*p != ',') {
+        if (!parse_tz_offset(&p)) {
+            return false;
+        }
+
+        if (*p == '\0') {
+            return true;
+        }
+    }
+
+    if (*p != ',') {
+        return false;
+    }
+
+    p++;
+
+    if (!parse_tz_rule(&p) || *p != ',') {
+        return false;
+    }
+
+    p++;
+
+    if (!parse_tz_rule(&p)) {
+        return false;
+    }
+
+    return *p == '\0';
+}
+
+
+bool settings_timezone_valid(const char *tz)
+{
+    return timezone_valid(tz);
+}
+
+
+esp_err_t settings_apply_timezone(const char *tz)
+{
+    if (!timezone_valid(tz)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (setenv("TZ", tz, 1) != 0) {
+        return ESP_FAIL;
+    }
+
+    tzset();
+    return ESP_OK;
 }
 
 
@@ -302,11 +583,11 @@ static void settings_sanitize(settings_t *s)
     }
 
     if (s->tz[0] == '\0' ||
-        string_has_control_chars(s->tz)) {
+        !timezone_valid(s->tz)) {
         copy_string(
             s->tz,
             sizeof(s->tz),
-            "CET-1CEST,M3.5.0,M10.5.0/3"
+            SETTINGS_TZ_DEFAULT
         );
     }
 
@@ -404,7 +685,7 @@ void settings_defaults(settings_t *s)
     copy_string(
         s->tz,
         sizeof(s->tz),
-        "CET-1CEST,M3.5.0,M10.5.0/3"
+        SETTINGS_TZ_DEFAULT
     );
 
     copy_string(
