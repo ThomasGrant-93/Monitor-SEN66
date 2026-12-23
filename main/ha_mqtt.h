@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include <stdbool.h>
@@ -6,45 +5,51 @@
 #include "air.h"
 
 /**
- * @brief Запускает MQTT-клиент и Home Assistant discovery.
+ * @brief Start the MQTT client and Home Assistant discovery.
  *
- * Если mqtt_uri не настроен, функция ничего не делает.
- * Повторный вызов при работающем клиенте безопасен.
+ * If no mqtt_uri is configured, the function does nothing.
+ * Calling it again while the client is running is safe.
  */
 void ha_mqtt_start(void);
 
 /**
- * @brief Останавливает MQTT-клиент.
+ * @brief Stop the MQTT client.
  *
- * Перед остановкой пытается отправить retained availability=offline
- * и дождаться подтверждения QoS 1.
+ * Before stopping it tries to publish a retained availability=offline and
+ * wait for the QoS 1 acknowledgement.
  *
- * Не вызывать из MQTT event callback.
+ * Do not call from an MQTT event callback.
  */
 void ha_mqtt_stop(void);
 
 /**
- * @brief Возвращает состояние подключения к MQTT broker.
+ * @brief Return the connection state to the MQTT broker.
  */
 bool ha_mqtt_connected(void);
 
 /**
- * @brief Публикует текущую выборку датчика.
+ * @brief Publish the current sensor sample.
  *
- * Функция не ждёт сетевую отправку: сообщение помещается в MQTT outbox.
- * Если клиент отключён, устройство недоступно или outbox заполнен,
- * публикация может быть пропущена.
+ * The function does not wait for the network send: the message is placed in
+ * the MQTT outbox. If the client is disconnected, the device is unavailable
+ * or the outbox is full, the publish may be skipped.
  *
- * Метрики с невалидными значениями в JSON не включаются.
+ * Metrics with invalid (NAN) values are not included in the JSON: a missing
+ * measurement must arrive in Home Assistant as unknown, not as a stale last
+ * value. A sample may contain noise only, if the SEN66 is unavailable but the
+ * microphone is working.
  */
 void ha_mqtt_publish(const air_sample_t *sample);
 
 /**
- * @brief Управляет availability устройства в Home Assistant.
+ * @brief Control the device availability in Home Assistant.
  *
  * true  -> online
  * false -> offline
  *
- * Состояние сохраняется даже в том случае, если MQTT пока отключён.
+ * Availability describes the device, not an individual sensor: a SEN66
+ * failure must not mark the whole device offline while the microphone and the
+ * remaining subsystems keep working. The state is kept even if MQTT is
+ * currently disconnected.
  */
 void ha_mqtt_set_available(bool available);

@@ -1,81 +1,100 @@
-# Monitor SEN66 — notas para trabajar en este repo
+# Monitor SEN66 — notes for working in this repo
 
-Monitor de calidad del aire: Waveshare ESP32-S3-Touch-AMOLED-1.75 (466×466
-redonda, CO5300 + CST9217) + Sensirion SEN66, con MQTT autodiscovery para
-Home Assistant. ESP-IDF 5.5 + LVGL 9. Ver [README.md](README.md) para el uso.
+Air quality monitor: Waveshare ESP32-S3-Touch-AMOLED-1.75 (466×466 round,
+CO5300 + CST9217) + Sensirion SEN66, with MQTT autodiscovery for Home
+Assistant. ESP-IDF 5.5 + LVGL 9. See [README.md](README.md) for usage.
 
-Existe la skill `esp32-desk-gadget` con la chuleta de hardware de esta placa
-y las lecciones de rendimiento de LVGL: **consultarla antes de tocar pantalla,
-táctil, PMU, RTC o audio**, y añadirle lo que se aprenda.
+There is an `esp32-desk-gadget` skill with this board's hardware cheat sheet
+and the LVGL performance lessons: **consult it before touching the screen,
+touch, PMU, RTC or audio**, and add to it whatever you learn.
 
-## Invariantes que no hay que romper
+## Invariants that must not be broken
 
-- **`main/board.h` es la fuente de verdad del pinout**, verificado en cuatro
-  proyectos y contra la [referencia de hardware oficial](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75/blob/main/HARDWARE_REFERENCE.md).
-  No re-derivar pines ni "corregirlos" a ojo.
-- **Del header solo están libres GPIO16, 17 y 18** (más UART0 en 43/44).
-  GPIO13 es `LCD_TE` y GPIO21 es `QMI_INT2`: parecen libres y no lo están.
-- **El SEN66 va en el bus I2C 1, nunca en el 0.** Comparte dirección `0x6B`
-  con el IMU QMI8658 de la placa. Y a 100 kHz: es su máximo.
-- **`air.c`, `history.c` y `ui.c` no pueden incluir nada de ESP-IDF.** Es lo
-  que permite que el simulador compile la misma UI y la misma lógica. Si algo
-  de la UI necesita la plataforma (brillo, hora), entra como callback o como
-  parámetro, no con un `#include "esp_*.h"`.
-- **La pantalla se inicializa ANTES de levantar WiFi** (`app_main`). Los
-  buffers con DMA necesitan RAM interna contigua y TLS también; si WiFi va
-  primero, se la queda él.
-- **Solo ASCII en los textos de la UI.** Las fuentes Montserrat de LVGL no
-  llevan acentos, ni `¿`, ni el símbolo micro. Por eso en pantalla se lee
-  "Particulas" y "ug/m3" mientras que en MQTT sí van "µg/m³" y "°C"
-  (`air_metric_unit_ui` frente a `air_metric_unit_ha`).
-- **Nada de escribir en NVS desde el bucle de la UI**: congela ~1 s los dos
-  núcleos. `settings_save()` solo se llama desde el servidor web.
+- **`main/board.h` is the source of truth for the pinout**, verified across
+  four projects and against the [official hardware
+  reference](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75/blob/main/HARDWARE_REFERENCE.md).
+  Do not re-derive pins or "fix" them by eye.
+- **Only GPIO16, 17 and 18 are free on the header** (plus UART0 on 43/44).
+  GPIO13 is `LCD_TE` and GPIO21 is `QMI_INT2`: they look free and they are not.
+- **The SEN66 goes on I2C bus 1, never bus 0.** It shares address `0x6B` with
+  the board's QMI8658 IMU. And at 100 kHz: that is its maximum.
+- **`air.c`, `history.c` and `ui.c` cannot include anything from ESP-IDF.** That
+  is what lets the simulator compile the same UI and the same logic. If
+  something in the UI needs the platform (brightness, time), it comes in as a
+  callback or a parameter, not with an `#include "esp_*.h"`.
+- **The display is initialized BEFORE bringing up WiFi** (`app_main`). The DMA
+  buffers need contiguous internal RAM and TLS needs it too; if WiFi goes
+  first, it takes it.
+- **ASCII only in the UI texts.** LVGL's Montserrat fonts carry no accents, no
+  `¿`, and no micro sign. That is why the screen reads "Particulas" and
+  "ug/m3" while MQTT does carry "µg/m³" and "°C" (`air_metric_unit_ui` versus
+  `air_metric_unit_ha`).
+- **No writing to NVS from the UI loop**: it freezes both cores for ~1 s.
+  `settings_save()` is only called from the web server.
 
-## Cosas del panel redondo que ya se han pagado
+## Things about the round panel that have already been paid for
 
-- Las ventanas de volcado tienen que estar **alineadas a 2 px** o el AMOLED
-  pinta líneas verdes en los bordes (`round_area_cb` en `display.c`).
-- Al arrancar hay que **barrer los 480×480 de GRAM a negro**: la memoria del
-  panel es mayor que los 466 visibles y `set_gap` no cubre todos los casos.
-- **Radio útil**: `RING_D` es 380 y la hora y el estado de red van DENTRO
-  del anillo (`LV_ALIGN_CENTER, -146` y `-124`). Antes el anillo era de 322
-  justamente porque a más diámetro el arco pasaba por donde iba la línea de
-  estado y el texto quedaba ilegible sobre el color; meter la chrome dentro
-  es lo que desbloquea que el arco llegue casi al borde.
-- **El hueco libre dentro del anillo es `RING_INNER_R` = 168**, no 190:
-  `RING_D/2` es el borde exterior y hay que restarle los 22 de grosor del
-  arco. De ahí salen todas las coordenadas de las páginas.
-- **Las gráficas van a sangre y por debajo de todo**: 430 px de ancho (más
-  que el propio anillo), creadas ANTES que el resto para que queden en el
-  fondo. La línea pasa por detrás de los brazos del arco y la recorta el
-  cristal, que es el efecto del PowerDot. Ojo: cruzándola por el centro tapa
-  el número — tiene que ir de banda inferior (y≈+100), probado.
-- **Esa banda inferior se come el texto que caiga dentro.** Con 90 px de alto
-  centrados en +100, la gráfica ocupa de +55 a +145. Dos páginas llevan texto
-  ahí: gases (el aviso "100 = ambiente habitual", a +118) y partículas (las
-  cifras de PM1.0/PM4.0/PM10, de +57 a +97). En las dos la curva los tachaba
-  de lado a lado. Solución: fondo opaco del color de la pantalla detrás del
-  texto, que es lo que ya hace el anillo en CO2; la línea pasa por detrás y
-  asoma por los huecos. Antes de meter una gráfica en una página, mirar qué
-  vive entre +55 y +145.
-- **Los dos anillos no son la misma cosa.** El del resumen es un semáforo que
-  se pinta entero y lleva indicador del mismo grosor que la pista; los de
-  medida llevan el indicador 8 px más fino, porque a igual grosor un valor
-  pequeño dibuja un pegote suelto que parece un fallo de render.
-- `lv_chart` trabaja con enteros. Para métricas con decimales (temperatura, PM)
-  hay que **escalar ×10** antes de meterlas o la curva sale escalonada (`chart_refresh`).
+- The flush windows have to be **aligned to 2 px** or the AMOLED paints green
+  lines at the edges (`round_area_cb` in `display.c`).
+- At boot, the whole 480×480 of GRAM has to be **swept to black**: the panel's
+  memory is larger than the 466 visible and `set_gap` does not cover every
+  case.
+- **Useful radius**: `RING_D` is 380 and the time and network status go INSIDE
+  the ring (`LV_ALIGN_CENTER, -146` and `-124`). The ring used to be 322
+  precisely because at a larger diameter the arc crossed where the status line
+  went and the text became unreadable over the colour; moving the chrome
+  inside is what unlocks the arc reaching almost to the edge.
+- **The free space inside the ring is `RING_INNER_R` = 168**, not 190:
+  `RING_D/2` is the outer edge and you have to subtract the 22 of the arc's
+  thickness. All the page coordinates come from that.
+- **The charts are full-bleed and below everything**: 430 px wide (wider than
+  the ring itself), created BEFORE the rest so they stay in the background.
+  The line passes behind the arms of the arc and the glass clips it, which is
+  the PowerDot effect. Careful: crossing it through the centre covers the
+  number — it has to go in the lower band (y≈+100), tested.
+- **That lower band eats any text that falls inside it.** With 90 px of height
+  centred on +100, the chart occupies from +55 to +145. Two pages carry text
+  there: gases (the "100 = typical air" hint, at +118) and particulates (the
+  PM1.0/PM4.0/PM10 figures, from +57 to +97). On both, the curve struck them
+  through from side to side. Solution: an opaque background of the screen
+  colour behind the text, which is what the ring already does in CO2; the line
+  passes behind and shows through the gaps. Before putting a chart on a page,
+  look at what lives between +55 and +145.
+- **The two rings are not the same thing.** The one on the summary page is a
+  traffic light painted whole, with an indicator as thick as the track; the
+  measurement ones have an indicator 8 px thinner, because at the same
+  thickness a small value draws a detached blob that looks like a render bug.
+- `lv_chart` works with integers. For metrics with decimals (temperature, PM)
+  you have to **scale ×10** before feeding them in, or the curve comes out
+  stepped (`chart_refresh`).
+- **The panel runs over QSPI and the command phase is 32 bits.** The IDF IO
+  reverses the bytes and the driver puts the write opcode in the high byte (`(0x02 << 24) | (cmd << 8)`). A "clean" call
+  of the form
+  `esp_lcd_panel_io_tx_param(io, 0x51, ...)` goes out with `0x00` in front and
+  the panel silently ignores it, without returning an error. That is how the
+  brightness had been since the first commit, so the "dimming" only changed
+  page and not the light. To talk to the panel by hand, use `panel_write_cmd()`
+  in `display.c`, which replicates the driver's packing.
+- **Sleeping the display takes two commands, not one** (see
+  `display_set_sleep`): `Display OFF` (0x28) cuts the emission and then
+  `Sleep IN` (0x10) for the controller. On wake, `SLPOUT` (0x11) **needs
+  ~120 ms** before accepting `DISPON` and the brightness; without that wait the
+  panel stays black. And after `SLPIN` **the GRAM cannot be trusted**: the
+  whole screen has to be invalidated, not patched in areas. On AMOLED grey does
+  not exist (black = pixel off), so sleeping really does save; the exact
+  consumption of `DISPON+SLPIN` **is not measured**.
 
-## Flujo de trabajo
+## Workflow
 
-Iterar la UI en el simulador, no flasheando:
+Iterate the UI in the simulator, not by flashing:
 
 ```bash
 cd sim && cmake --build build -j && ./build/sen66_sim --scenario bad
-./build/sen66_sim --shots /tmp/caps 5   # capturas para revisar sin ojos
+./build/sen66_sim --shots /tmp/caps 5   # captures to review without eyes
 ```
 
-El simulador necesita que `idf.py build` se haya ejecutado antes una vez, para
-que el gestor de componentes deje LVGL en `managed_components/`.
+The simulator needs `idf.py build` to have been run once beforehand, so the
+component manager leaves LVGL in `managed_components/`.
 
 Firmware:
 
@@ -84,167 +103,176 @@ source ~/esp/esp-idf/export.sh && idf.py build
 idf.py -p /dev/cu.usbmodem1101 flash monitor
 ```
 
-### Publicar en el instalador web
+### Publishing to the web installer
 
-`flash.html` de GitHub Pages es lo que instala a la gente que no compila. **No
-hay CI**: el repo no tiene `.github/workflows`, así que nada se publica solo.
-Todo vive en la rama `gh-pages` y se sube a mano:
+GitHub Pages' `flash.html` is what installs it for people who do not compile. **There is no CI**: the repo has no
+`.github/workflows`, so nothing publishes
+itself. Everything lives on the `gh-pages` branch and is uploaded by hand:
 
-1. Merge a `main` y **subir `APP_VERSION` en `main/version.h`**. El instalador
-   sirve la versión que diga `firmware/manifest.json`; si no se toca, la web
-   ofrece bytes distintos bajo el mismo número.
-2. **El binario del instalador NO es el de la OTA.** El manifest declara una
-   sola parte en `"offset": 0`, o sea imagen fusionada (bootloader + tabla de
-   particiones + app). `build/monitor_sen66.bin` es solo la app: publicado a
-   offset 0 da un aparato que no arranca. Hace falta `idf.py merge-bin`.
-3. Commit en `gh-pages`: el `.bin` nuevo en `firmware/` y el `manifest.json`
-   con `version` y `path` actualizados.
-4. **Las capturas de `img/` también caducan.** Son las páginas de la UI, y
-   `index.html` dice a mano cuántas hay ("Cinco páginas", "nueve magnitudes").
-   Se regeneran con el simulador, que las da al mismo tamaño que el panel:
+1. Merge to `main` and **bump `APP_VERSION` in `main/version.h`**. The
+   installer serves whatever version `firmware/manifest.json` says; if it is
+   not touched, the web offers different bytes under the same number.
+2. **The installer binary is NOT the OTA one.** The manifest declares a single
+   part at `"offset": 0`, i.e. a merged image (bootloader + partition table +
+   app). `build/monitor_sen66.bin` is only the app: published at offset 0 it
+   gives a device that does not boot. You need `idf.py merge-bin`.
+3. Commit on `gh-pages`: the new `.bin` in `firmware/` and `manifest.json` with
+   `version` and `path` updated.
+4. **The captures in `img/` also go stale.** They are the UI pages, and
+   `index.html` states by hand how many there are ("Five pages", "nine
+   metrics"). They are regenerated with the simulator, which produces them at
+   the same size as the panel:
 
    ```bash
    ./build/sen66_sim --page N --warp 1 --offset 900 --scenario good --shots DIR 1
    ```
 
-   Sin `--page` y con 4 capturas, la tercera cae ya en la vista de reposo.
+   Without `--page` and with 4 captures, the third already falls on the idle
+   view.
 
-## Ya verificado contra el hardware (20-08-2026)
+## Already verified against the hardware (2026-08-20)
 
-Primer arranque real: pantalla, táctil, RTC y SEN66 (serie 0123456789ABCDEF,
-firmware 4.1) funcionando en GPIO17/18. Lo que se aprendió:
+First real boot: display, touch, RTC and SEN66 (serial 0123456789ABCDEF,
+firmware 4.1) working on GPIO17/18. What was learned:
 
-- **El buffer de LVGL no puede ser un número fijo de filas.** En esta placa el
-  mayor bloque contiguo interno con DMA es de **144 KB**, no los ~192 KB de
-  Hamlet, así que las 185 filas heredadas no caben y `lvgl_port_add_disp()`
-  falla en bootloop. `display.c` lo calcula ahora en tiempo de ejecución
-  reservando 56 KB para el resto del sistema. No volver a fijarlo a mano.
-- **Vigilar el heap interno libre que imprime `app_main` al terminar.** Con
-  el buffer al máximo quedaban 26 KB, muy justo para WiFi en modo estación +
-  MQTT + OTA. Con 96 filas quedan 42 KB. Si hay que recortar, se recorta de
-  la pantalla: 96 y 114 filas vuelcan los mismos 5 trozos por frame.
-- **La serigrafía del header manda sobre la documentación.** Ver `board.h`.
-- **Recuperar el bus I2C antes de abrirlo** (`bus_recover()` en `sen66.c`).
-  Un reset del ESP32 a mitad de transacción deja al SEN66 sujetando SDA a
-  masa y el sensor sale como "no detectado" hasta el siguiente ciclo de
-  alimentación. Pasa en cada `idf.py flash`. Pulsos manuales de SCL + STOP.
-- **Un log optimista no es una comprobación.** Dos veces en la misma sesión:
-  `net.c` cantaba "portal abierto" con la radio apagada y `webcfg.c`
-  anunciaba 192.168.4.1 estando en la red de casa. Loguear lo que se ha
-  verificado, no lo que se pretendía hacer.
+- **The LVGL buffer cannot be a fixed number of rows.** On this board the
+  largest contiguous internal block with DMA is **144 KB**, not Hamlet's
+  ~192 KB, so the inherited 185 rows do not fit and `lvgl_port_add_disp()`
+  fails in a bootloop. `display.c` now computes it at runtime, reserving 56 KB
+  for the rest of the system. Do not hard-code it again.
+- **Watch the free internal heap that `app_main` prints at the end.** With the
+  buffer at maximum there were 26 KB left, very tight for WiFi in station mode
+    + MQTT + OTA. With 96 rows there are 42 KB left. If something has to be cut,
+      it is cut from the display: 96 and 114 rows flush the same 5 chunks per
+      frame.
+- **The header silkscreen wins over the documentation.** See `board.h`.
+- **Recover the I2C bus before opening it** (`bus_recover()` in `sen66.c`). An
+  ESP32 reset in the middle of a transaction leaves the SEN66 holding SDA to
+  ground and the sensor shows up as "not detected" until the next power cycle.
+  It happens on every `idf.py flash`. Manual SCL + STOP pulses.
+- **An optimistic log is not a check.** Twice in the same session: `net.c`
+  announced "portal open" with the radio off and `webcfg.c` announced
+  192.168.4.1 while on the home network. Log what has been verified, not what
+  was intended.
 
-## Decisiones tomadas
+## Decisions taken
 
-- **El panel web va sin contraseña a propósito.** Red doméstica de confianza,
-  y a cambio actualizar por OTA es trivial. Queda anotado en el README para
-  que sea una decisión y no un descuido.
-- **El ventilador NO se cicla con batería.** Sería el mayor ahorro, pero
-  parado no se mide nada (ver el comentario en `app_main.c`). Autonomía
-  medida con todo funcionando: ~5 h con una celda de 1000 mAh.
+- **The web panel is passwordless on purpose.** Trusted home network, and in
+  exchange updating over OTA is trivial. It is noted in the README so that it
+  is a decision and not an oversight.
+- **The fan is NOT cycled on battery.** It would be the biggest saving, but
+  stopped it measures nothing (see the comment in `app_main.c`). Runtime
+  measured with everything running: ~5 h with a 1000 mAh cell.
 
-## Pendiente
+## Pending
 
-1. Fotos del cableado en la ficha de MakerWorld. El texto ya está pegado (22-08-2026); falta una foto del header
-   cableado, que quita la duda que el
-   texto no quita del todo.
+1. Wiring photos in the MakerWorld listing. The text is already pasted (2026-08-22); a photo of the wired header is
+   still missing, which removes
+   the doubt that the text does not fully remove.
 
-## Hecho, por si se busca
+## Done, in case it is being looked for
 
-- **Limpieza del ventilador y lectura del tactil (1.7.3)**, PR 3 y 4 de
-  sellwanger. `0x5607` **exige el sensor parado** (hoja de datos SEN6x 1.0,
-  4.8.23): midiendo devuelve ACK y no gira, asi que hasta la 1.7.2 ni el boton
-  ni la limpieza semanal hacian nada. Va por `fan_clean_run()`, unos 12,5 s sin
-  lecturas. Y el tactil ya no usa `lvgl_port_add_touch()`, que aborta con una
-  sola lectura fallida: no volver a el sin mirar si Espressif quito ese
-  `ESP_ERROR_CHECK`. **Medido en la placa (03-12-2026)**: el ruido sube de -70 a -59 dBFS durante
-  10 s, la primera lectura vuelve a los 14 s y el CO2 a los 19. VOC y NOx dan **0 unos 45 s** y luego el VOC se quedo en
-  37 cuando antes marcaba 81, siete
-  minutos despues. No es el 100 de un algoritmo recien borrado, pero no esta
-  claro si es el sensor enfriandose o el aire: mirarlo en el historico.
-- **Sonometro (1.4.0)**. Los micros van a un **ES7210 en 0x40**, no al ES8311.
-  Driver a mano (el oficial usa la API vieja de I2C). Tres trampas, una OTA
-  cada una: sondear con un registro de ID inventado da NACK (usar
-  `i2c_master_probe`); el canal I2S va habilitado ANTES de configurar el
-  codec; y sobre todo **en full-duplex los relojes los genera el canal de
-  TRANSMISION**, que `sound.c` solo encendia mientras sonaba un aviso — sin
-  MCLK el ES7210 no entrega nada. Ahora queda habilitado siempre y el
-  amplificador se sigue apagando entre avisos.
-- **El ruido esta calibrado en 112 dB de desfase** (09-09-2026), medido con una
-  app de sonometro del movil pegada al aparato y dos anclajes separados 10 dB:
-  ambiente 54,6 dB contra −57,8 dBFS, musica 64,2 contra −48,1. Salen 112,4 y
-  112,2, o sea **desplazamiento constante y no pendiente**, que es lo unico que
-  una constante puede corregir. Los 120 de fabrica venian de una comparacion
-  contra un Qingping que **no vale**: 1.983 muestras dan correlacion 0,583, y en
-  la prueba final el monitor subio 26 dB sobre su suelo mientras el Qingping
-  seguia en sus 36 dB estando vivo. **El ruido no se iguala en una habitacion
-  como el CO2 o la temperatura**, asi que dos aparatos en sitios distintos no se
-  pueden comparar. Hay que promediar en energia ventanas de decenas de segundos
-  a la vez en los dos lados: dos lecturas instantaneas con musica dieron 95 y
-  111 segun el segundo elegido.
+- **Fan cleaning and touch read (1.7.3)**, PRs 3 and 4 by sellwanger. `0x5607`
+  **requires the sensor to be stopped** (SEN6x datasheet 1.0, 4.8.23): while
+  measuring it returns ACK and does not spin, so up to 1.7.2 neither the
+  button nor the weekly cleaning did anything. It goes through
+  `fan_clean_run()`, about 12.5 s without readings. And the touch no longer
+  uses `lvgl_port_add_touch()`, which aborts on a single failed read: do not
+  go back to it without checking whether Espressif removed that
+  `ESP_ERROR_CHECK`. **Measured on the board (2026-12-03)**: the noise rises
+  from -70 to -59 dBFS for 10 s, the first reading returns at 14 s and CO2 at
+    19. VOC and NOx give **0 for about 45 s** and then the VOC stayed at 37 when
+        it previously read 81, seven minutes later. It is not the 100 of a freshly
+        erased algorithm, but it is not clear whether it is the sensor cooling down
+        or the air: check it in the history.
+- **Sound level meter (1.4.0)**. The mics go to an **ES7210 at 0x40**, not the
+  ES8311. Hand-written driver (the official one uses the old I2C API). Three
+  traps, one OTA each: probing with an invented ID register gives NACK (use
+  `i2c_master_probe`); the I2S channel is enabled BEFORE configuring the codec;
+  and above all **in full-duplex the clocks are generated by the TRANSMIT
+  channel**, which `sound.c` only turned on while an alert was sounding —
+  without MCLK the ES7210 delivers nothing. It is now always enabled and the
+  amplifier still turns off between alerts.
+- **The noise is calibrated at a 112 dB offset** (2026-09-09), measured with a
+  phone sound-meter app held against the device and two anchor points 10 dB
+  apart: ambient 54.6 dB versus −57.8 dBFS, music 64.2 versus −48.1. That gives
+  112.4 and 112.2, i.e. a **constant offset and not a slope**, which is the
+  only thing a constant can correct. The factory 120 came from a comparison
+  against a Qingping that **is not valid**: 1,983 samples give a correlation of
+  0.583, and in the final test the monitor rose 26 dB above its floor while the
+  Qingping stayed at its 36 dB, alive. **Noise does not equalize in a room the
+  way CO2 or temperature do**, so two devices in different places cannot be
+  compared. You have to average energy over windows of tens of seconds on both
+  sides at once: two instantaneous readings with music gave 95 and 111
+  depending on the second chosen.
 
-- **El ventilador del SEN66 aporta 0,9 dB al suelo de ruido** (09-09-2026), o
-  sea el ventilador solo esta en unos **36 dB SPL**: real pero quince dB por
-  debajo de una habitacion normal. Ocho ventanas de 45 s alternando, mirando el **minimo**: ON −68,0 −68,0 −68,4 −69,1
-  −69,3 (media −68,6) contra OFF −69,2
-  −69,6 −69,6 (media −69,5). Los tres OFF por debajo de los cinco ON y con un
-  cuarto de su dispersion. **Esto corrige el intento de agosto**, que con
-  ventanas cortas dio +5,2 dB y luego −5,6 dB (imposible) y se cerro como "no
-  medible": fallaba el metodo, no el ventilador. Recetas que lo desbloquearon:
-  ventanas de 45 s, el minimo o el percentil 5 como estadistica, y **alternar
-  A/B/A/B en vez de medir A una vez y B otra**.
-- **El nivel que se publica es instantaneo** (RMS de 125 ms), no un promedio, **el suelo del aparato esta en 43 dB** y
-  **no hay ponderacion A**: el calculo
-  es el RMS crudo. Las tres cosas juntas explican que marque 53 dB donde un
-  medidor domestico marca 37 sin que ninguno este mal. La curva A quita sobre
-  todo graves, que es lo unico que queda en una sala silenciosa, asi que la
-  diferencia es grande abajo y pequeña con musica — por eso a 75 dB coincide
-  con el Qingping dentro de 2 dB. **No se puede saber cuanto es suelo y cuanto
-  es ponderacion** con los datos que hay: una app de movil da 28 dB de minimo
-  donde el monitor no baja de 43. Practico: por debajo de ~50 dB el numero no
-  vale. Si algun dia importa el rango bajo, el paso es ponderar A en `mic.c`.
+- **The SEN66 fan adds 0.9 dB to the noise floor** (2026-09-09), i.e. the fan
+  alone is at about **36 dB SPL**: real but fifteen dB below a normal room.
+  Eight 45 s windows alternating, looking at the **minimum**: ON −68.0 −68.0
+  −68.4 −69.1 −69.3 (mean −68.6) versus OFF −69.2 −69.6 −69.6 (mean −69.5).
+  All three OFF below the five ON and with a quarter of their spread. **This
+  corrects the August attempt**, which with short windows gave +5.2 dB and then
+  −5.6 dB (impossible) and was closed as "not measurable": the method was
+  wrong, not the fan. The recipes that unblocked it: 45 s windows, the minimum
+  or the 5th percentile as the statistic, and **alternating A/B/A/B instead of
+  measuring A once and B once**.
+- **The published level is instantaneous** (RMS over 125 ms), not an average, **the device floor is at 43 dB** and
+  **there is no A-weighting**: the
+  calculation is the raw RMS. The three things together explain why it reads
+  53 dB where a domestic meter reads 37 without either being wrong. The A
+  curve removes mostly lows, which is the only thing left in a silent room, so
+  the difference is large at the bottom and small with music — that is why at
+  75 dB it agrees with the Qingping within 2 dB. **There is no way to know how
+  much is floor and how much is weighting** with the data available: a phone
+  app gives a minimum of 28 dB where the monitor does not go below 43.
+  Practical: below ~50 dB the number is not valid. If the low range ever
+  matters, the step is to A-weight in `mic.c`.
 
-- **El flujo de aire de la carcasa AirRing está verificado** (22-08-2026), no
-  supuesto. El SEN66 tiene dos entradas (hueco cuadrado y membrana) y una
-  salida (el ventilador), y Sensirion pide separarlas entre sí y aislarlas del
-  interior del aparato. Ambas comprobadas midiendo: +0,4 °C contra termómetro
-  independiente descarta que aspire de dentro de la caja, y una prueba de
-  incienso da una constante de bajada de PM2.5 de **9,7 min contra 8,7** del
-  sensor de referencia, lo que descarta que reinspire su propia salida. Datos
-  en la DietPi, `/root/prueba-humo-20260822.csv`.
+- **The airflow of the AirRing enclosure is verified** (2026-08-22), not
+  assumed. The SEN66 has two inlets (square hole and membrane) and one outlet (the fan), and Sensirion asks to separate
+  them from each other and isolate
+  them from the device's interior. Both checked by measuring: +0.4 °C against
+  an independent thermometer rules out its drawing from inside the case, and an
+  incense test gives a PM2.5 decay constant of **9.7 min versus 8.7** for the
+  reference sensor, which rules out its re-breathing its own outlet. Data on
+  the DietPi, `/root/prueba-humo-20260822.csv`.
 
-- **No se aplica NINGÚN offset, ni de temperatura ni de CO₂, y es una decisión
-  medida** (22-08-2026): 22 h de registro contra un Qingping Air Monitor 2 más
-  un termómetro independiente, los tres en la misma mesa. El razonamiento
-  entero está en el README, en "Sobre medir el desvío", y los datos crudos en
-  la DietPi, `/root/comparacion-20260821.csv`. En corto:
-    - Contra la referencia el SEN66 está a **+0,4 °C**, dentro de su propia
-      tolerancia (±0,5 °C). El desvío de humedad que veíamos era **del Qingping**
-      (+8,9 %), no del SEN66.
-    - La diferencia de temperatura **no es constante**: va de +0,20 a +1,30 °C
-      según la hora. Un offset fijo acierta a una hora y falla a otra.
-    - En CO₂ la discrepancia es de **pendiente, no de cero**:
-      `SEN66 = 1,20 × Qingping − 138`, cruzándose en 675 ppm. Por debajo el SEN66
-      marca menos y por encima más.
-    - La ASC del CO₂ **está bien**: los 403 ppm de una tarde parecían un cero
-      anclado, pero la curva nocturna (403 → 831 al amanecer) demuestra que la
-      tarde estaba ventilada de verdad.
-- **Tres lecciones de método, todas pagadas en esta sesión**: comparar dos
-  aparatos da la diferencia y nunca quién acierta; hay que medir un ciclo de
-  24 h porque una diferencia "constante" suele serlo solo de día; y hay que
-  comprobar a varias concentraciones, porque un tramo suelto convierte una
-  diferencia de pendiente en un falso error de cero.
+- **NO offset is applied, neither temperature nor CO₂, and that is a measured
+  decision** (2026-08-22): 22 h of logging against a Qingping Air Monitor 2
+  plus an independent thermometer, all three on the same table. The whole
+  reasoning is in the README, under "On measuring the offset", and the raw data
+  on the DietPi, `/root/comparacion-20260821.csv`. In short:
+    - Against the reference the SEN66 is at **+0.4 °C**, within its own
+      tolerance (±0.5 °C). The humidity offset we were seeing was **the
+      Qingping's** (+8.9 %), not the SEN66's.
+    - The temperature difference **is not constant**: it ranges from +0.20 to
+      +1.30 °C depending on the hour. A fixed offset is right at one hour and
+      wrong at another.
+    - In CO₂ the discrepancy is one of **slope, not of zero**:
+      `SEN66 = 1.20 × Qingping − 138`, crossing at 675 ppm. Below it the SEN66
+      reads lower and above it higher.
+    - The CO₂'s ASC **is fine**: the 403 ppm of an afternoon looked like an
+      anchored zero, but the night curve (403 → 831 at dawn) proves the
+      afternoon was genuinely ventilated.
+- **Three method lessons, all paid for in this session**: comparing two devices
+  gives the difference and never who is right; a 24 h cycle has to be measured
+  because a "constant" difference is usually only so during the day; and it
+  has to be checked at several concentrations, because a lone stretch turns a
+  slope difference into a false zero error.
 
-- **Alarma de CO₂ y recalibración forzada** salieron al panel web en la 1.2.0.
-  La recalibración no se ejecuta en el hilo del servidor: el comando exige la
-  medición parada, así que el panel la encola y la corre `sensor_task`. Dos
-  detalles de la documentación de Sensirion que no se deducen del código: la
-  corrección devuelta lleva un **desplazamiento de 0x8000**, y hay que esperar **600 ms entre parar y recalibrar**.
-- **El camino de la recalibración no está probado contra hardware**: dispararla
-  escribe en la EEPROM del sensor y solo tiene sentido al aire libre a 420 ppm.
-  Validación, encolado y rechazo de referencias imposibles sí están probados.
-- **Nunca editar los accesorios de mqttthing desde el formulario de Homebridge**:
-  borra el bloque `topics` entero, porque no sabe representar las funciones
-  `apply`. Pasó, y dejó los cuatro accesorios sin leer nada. Ver `docs/HOMEBRIDGE.md`.
-- **El nivel que va por MQTT es un token en inglés** (`good`…`bad`), no la
-  cadena traducida. Al cambiarlo se rompió el mapeo de Homebridge y el README
-  se quedó diciendo lo viejo.
+- **CO₂ alarm and forced recalibration** reached the web panel in 1.2.0. The
+  recalibration does not run on the server thread: the command requires
+  measurement stopped, so the panel queues it and `sensor_task` runs it. Two
+  details from Sensirion's documentation that are not deduced from the code:
+  the returned correction carries an **offset of 0x8000**, and you have to wait **600 ms between stopping and
+  recalibrating**.
+- **The recalibration path is not tested against hardware**: triggering it
+  writes to the sensor's EEPROM and only makes sense outdoors at 420 ppm.
+  Validation, queuing and rejection of impossible references are tested.
+- **Never edit the mqttthing accessories from the Homebridge form**: it erases
+  the whole `topics` block, because it does not know how to represent `apply`
+  functions. It happened, and left the four accessories reading nothing. See
+  `docs/HOMEBRIDGE.md`.
+- **The level that goes over MQTT is an English token** (`good`…`bad`), not the
+  translated string. Changing it broke the Homebridge mapping and the README
+  kept saying the old thing.

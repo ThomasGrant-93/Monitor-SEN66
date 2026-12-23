@@ -9,16 +9,16 @@
 // -----------------------------------------------------------------------------
 
 typedef enum {
-    AIR_PM1 = 0,       // µg/m³
-    AIR_PM25,          // µg/m³
-    AIR_PM4,           // µg/m³
-    AIR_PM10,          // µg/m³
-    AIR_HUM,           // %RH
-    AIR_TEMP,          // °C
-    AIR_VOC,           // Sensirion VOC index (1..500, 100 = typical environment)
-    AIR_NOX,           // Sensirion NOx index (1..500, 1 = typical environment)
-    AIR_CO2,           // ppm
-    AIR_NOISE,         // Approximate dB(A); excluded from overall air quality
+    AIR_PM1 = 0, // µg/m³
+    AIR_PM25, // µg/m³
+    AIR_PM4, // µg/m³
+    AIR_PM10, // µg/m³
+    AIR_HUM, // %RH
+    AIR_TEMP, // °C
+    AIR_VOC, // Sensirion VOC index (1..500, 100 = typical environment)
+    AIR_NOX, // Sensirion NOx index (1..500, 1 = typical environment)
+    AIR_CO2, // ppm
+    AIR_NOISE, // Approximate dB(A); excluded from overall air quality
     AIR_METRIC_COUNT,
 
     AIR_METRIC_UNKNOWN = AIR_METRIC_COUNT,
@@ -46,9 +46,20 @@ typedef enum {
 // -----------------------------------------------------------------------------
 
 typedef struct {
-    float v[AIR_METRIC_COUNT];  // NAN means unavailable
-    bool valid;                 // True after at least one successful measurement
-    uint32_t age_s;             // Seconds since the last successful measurement
+    // Current value of each metric. NAN means "not available".
+    //
+    // Availability is per metric, because different metrics come from
+    // different subsystems: the air quality values come from the SEN66 while
+    // AIR_NOISE comes from the microphone. A sample can therefore carry a
+    // fresh noise value with every air quality metric unavailable.
+    float v[AIR_METRIC_COUNT];
+
+    // True after at least one successful air quality sensor measurement.
+    // It gates the overall air quality level, not the individual metrics.
+    bool valid;
+
+    // Seconds since the last successful sensor measurement.
+    uint32_t age_s;
 } air_sample_t;
 
 // Initialize all metric values to NAN and mark the sample invalid.

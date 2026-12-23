@@ -632,7 +632,7 @@ static lv_font_fmt_txt_glyph_cache_t cache;
 #if LVGL_VERSION_MAJOR >= 8
 static const lv_font_fmt_txt_dsc_t font_dsc = {
 #else
-static lv_font_fmt_txt_dsc_t font_dsc = {
+    static lv_font_fmt_txt_dsc_t font_dsc = {
 #endif
     .glyph_bitmap = glyph_bitmap,
     .glyph_dsc = glyph_dsc,
@@ -657,7 +657,7 @@ static lv_font_fmt_txt_dsc_t font_dsc = {
 #if LVGL_VERSION_MAJOR >= 8
 const lv_font_t font_de_48 = {
 #else
-lv_font_t font_de_48 = {
+    lv_font_t font_de_48 = {
 #endif
     .get_glyph_dsc = lv_font_get_glyph_dsc_fmt_txt, /*Function pointer to get glyph's data*/
     .get_glyph_bitmap = lv_font_get_bitmap_fmt_txt, /*Function pointer to get glyph's bitmap*/
@@ -679,4 +679,3 @@ lv_font_t font_de_48 = {
 
 
 #endif /*#if FONT_DE_48*/
-

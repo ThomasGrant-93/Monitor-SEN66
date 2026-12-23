@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include <stdbool.h>
@@ -9,8 +8,10 @@
 /**
  * @brief Initializes ES7210 and starts microphone measurement.
  *
- * sound_init() must be called first. It creates the shared I2S TX/RX
- * channels and starts the clocks.
+ * The shared I2S clock core must already be running (sound_init() creates the
+ * TX/RX channels; sound_clocks_ready() reports whether TX is enabled and
+ * therefore generating MCLK). The ES8311 output codec is explicitly NOT
+ * required: microphone capture works even when audio output has failed.
  *
  * This module owns only the ES7210 I2C device handle.
  * The RX I2S channel remains owned by sound.c.
@@ -25,14 +26,17 @@ bool mic_available(void);
 /**
  * @brief Returns the RMS level of the last measurement window in dBFS.
  *
- * Returns NAN until the first complete measurement window is available.
+ * Returns NAN until the first complete measurement window is available, and
+ * again when the I2S RX path stops delivering windows, so a frozen level is
+ * never presented as a live reading.
  */
 float mic_level_dbfs(void);
 
 /**
  * @brief Returns the peak level of the last measurement window in dBFS.
  *
- * Returns NAN until the first complete measurement window is available.
+ * Returns NAN until the first complete measurement window is available, and
+ * again when the I2S RX path stops delivering windows.
  */
 float mic_peak_dbfs(void);
 

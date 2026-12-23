@@ -1,89 +1,87 @@
-# Ficha para MakerWorld
+# MakerWorld listing work-sheet
 
-> **Publicado**: https://makerworld.com/en/models/3199590-airring-air-quality-monitor-mqtt
+> **Published**: https://makerworld.com/en/models/3199590-airring-air-quality-monitor-mqtt
 >
-> Lo que sigue es el texto que se uso, conservado aqui para poder editarlo.
+> What follows is the text that was used, kept here so it can still be edited.
 
-Texto listo para copiar cuando exista la carcasa. **Los huecos marcados con
-`[...]` hay que rellenarlos con datos reales del modelo impreso**: no los
-inventes, que la gente imprime lo que pongas.
+Text ready to copy once the enclosure exists. **The gaps marked with `[...]`
+have to be filled in with real data from the printed model**: do not make them
+up, because people print what you put there.
 
 ---
 
-## Título
-
-```
-Monitor SEN66 | Calidad del aire para Home Assistant y HomeKit
-```
-
-En inglés, si publicas en esa lengua primero:
+## Title
 
 ```
 Monitor SEN66 | Air quality monitor for Home Assistant and HomeKit
 ```
 
-MakerWorld traduce solo, pero la traducción automática parte mejor del inglés
-que del español, sobre todo hacia el alemán, que es buena parte de su público.
+A Spanish version of this title and of the description below is offered as well,
+if you want to publish in that language first.
+
+MakerWorld translates on its own, but machine translation starts from a better
+place in English than in Spanish, especially towards German, which is a big part
+of its audience.
 
 ---
 
-## Descripción (español)
+## Description
 
-Un medidor de calidad del aire para tener encima de la mesa. Lleva un **Sensirion SEN66**, que mide nueve cosas a la
-vez, y una pantalla redonda
-AMOLED donde se leen sin acercarse.
+An air quality meter to keep on your desk. It carries a **Sensirion SEN66**,
+which measures nine things at once, and a round AMOLED display you can read
+without getting close.
 
-Habla con **Home Assistant** y con **HomeKit**, pero no depende de ninguno de
-los dos: si se cae la red, la pantalla sigue midiendo. No manda nada fuera de
-tu casa: ni nube, ni cuenta, ni telemetría.
+It talks to **Home Assistant** and **HomeKit**, but does not depend on either
+one: if the network goes down, the display keeps measuring. It sends nothing
+outside your house: no cloud, no account, no telemetry.
 
-**Qué mide**
+**What it measures**
 
-- **CO₂** en ppm — el dato que dice cuándo abrir la ventana
-- **Partículas** PM1.0, PM2.5, PM4.0 y PM10 en µg/m³
-- **Índices VOC y NOx** — compuestos volátiles y óxidos de nitrógeno
-- **Temperatura y humedad**
+- **CO₂** in ppm — the reading that tells you when to open the window
+- **Particulates** PM1.0, PM2.5, PM4.0 and PM10 in µg/m³
+- **VOC and NOx indices** — volatile compounds and nitrogen oxides
+- **Temperature and humidity**
 
-**Qué hace**
+**What it does**
 
-- Cinco páginas que se pasan con el dedo, y una vista de reposo con las nueve
-  magnitudes a la vez. Al dejar de tocarla se apaga sola.
-- Aparece **solo** en Home Assistant: se anuncia por MQTT y salen sus once
-  entidades sin escribir una línea de YAML.
-- Funciona con **HomeKit** a través de Homebridge. Hay guía y configuración
-  lista para pegar.
-- **Aviso sonoro** cuando el CO₂ pasa del umbral, con histéresis para que no
-  pite cada dos por tres.
-- Se puede alimentar con **batería**: unas 6 horas medidas con una celda de
-  1000 mAh, con perfil de ahorro que se activa solo al desenchufar.
-- La pantalla habla **español, inglés y alemán**.
-- Se actualiza **por WiFi** desde su propio panel web.
+- Five pages you swipe through with your finger, plus an idle view with all nine
+  metrics at once. When you stop touching it, it turns itself off.
+- It appears **by itself** in Home Assistant: it announces itself over MQTT and
+  its eleven entities show up without writing a single line of YAML.
+- It works with **HomeKit** through Homebridge. There is a guide and a config
+  ready to paste.
+- **Sound alert** when CO₂ crosses the threshold, with hysteresis so it does not
+  beep every other minute.
+- It can run on **battery**: about 6 hours measured with a 1000 mAh cell, with a
+  power-saving profile that turns on by itself when you unplug it.
+- The display speaks **Spanish, English and German**.
+- It updates **over WiFi** from its own web panel.
 
-**Lo que hace falta para la parte domótica:** el monitor **funciona solo**, sin
-red ni cuenta ni nube. Para llevarlo a Home Assistant o a HomeKit sí hace falta
-un **broker MQTT** en tu red. Si ya tienes HA, es el complemento *Mosquitto
-broker* y un clic; si no, se instala en dos minutos en cualquier Raspberry o
-NAS y está explicado paso a paso:
+**What you need for the smart-home side:** the monitor **works on its own**, with
+no network, no account and no cloud. To bring it into Home Assistant or HomeKit
+you do need an **MQTT broker** on your network. If you already have HA, it is the *Mosquitto broker* add-on and one
+click; if not, it installs in two minutes on
+any Raspberry or NAS and is explained step by step:
 https://github.com/socquique/Monitor-SEN66/blob/main/docs/MQTT.md
 
-**Código abierto**
+**Open source**
 
-El firmware está entero en GitHub y se instala **desde el navegador**: conectas
-la placa por USB, pulsas un botón y listo. No hace falta instalar ESP-IDF, ni
-Python, ni drivers. (Necesita Chrome, Edge u Opera en un ordenador; Safari y
-Firefox no implementan WebSerial.)
+The whole firmware is on GitHub and installs **from the browser**: you connect
+the board over USB, press a button and that is it. There is no need to install
+ESP-IDF, Python or drivers. (It needs Chrome, Edge or Opera on a computer; Safari
+and Firefox do not implement WebSerial.)
 
-- Instalador: https://socquique.github.io/Monitor-SEN66/flash.html
-- Código y documentación: https://github.com/socquique/Monitor-SEN66
+- Installer: https://socquique.github.io/Monitor-SEN66/flash.html
+- Source and documentation: https://github.com/socquique/Monitor-SEN66
 
 ---
 
-## Etiquetas
+## Tags
 
-En ingles, que es lo que mas alcance da: MakerWorld traduce la descripcion
-pero **las etiquetas se buscan tal cual se escriben**.
+In English, which is what gets the most reach: MakerWorld translates the
+description, but **tags are searched exactly as written**.
 
-**Imprescindibles** — lo que la gente teclea de verdad:
+**Essential** — what people actually type:
 
 ```
 air quality monitor, co2 monitor, co2, sen66, sensirion, esp32, esp32-s3,
@@ -92,131 +90,135 @@ voc, waveshare, round display, amoled, desk gadget, sensor enclosure,
 open source
 ```
 
-**Por que estas y no otras**
+**Why these and not others**
 
-- `homekit` y `home assistant` juntas: el PowerDot solo tiene la segunda, asi
-  que ahi hay busquedas que nadie mas esta cubriendo.
-- `sen66` y `sensirion` sueltas: quien ya tiene el sensor comprado busca eso.
-- `round display` y `amoled`: es la diferencia fisica, y quien busca eso llega
-  al sitio correcto.
-- `open source`: tu firmware se puede leer y el del PowerDot no.
+- `homekit` and `home assistant` together: PowerDot only has the second one, so
+  there are searches there that nobody else is covering.
+- `sen66` and `sensirion` on their own: whoever has already bought the sensor
+  searches for that.
+- `round display` and `amoled`: that is the physical difference, and whoever
+  searches for it lands in the right place.
+- `open source`: your firmware can be read and PowerDot's cannot.
 
-**Lo que NO hay que poner**
+**What you should NOT put in**
 
-Nada que no sea cierto por muchas visitas que traiga. En concreto **`esphome`**,
-que es la etiqueta obvia en este nicho y que mucha gente pondria: este
-firmware no usa ESPHome. Quien llegue buscando eso se ira decepcionado y con
-razon.
+Nothing that is not true, however many visits it brings. Specifically **`esphome`**, which is the obvious tag in this
+niche and one many people would
+add: this firmware does not use ESPHome. Whoever arrives looking for that will
+leave disappointed, and rightly so.
 
-Tampoco `bambu lab`, `benchy` ni parecidas: son las que usa quien intenta
-colarse en busquedas ajenas, y se nota.
+Nor `bambu lab`, `benchy` or similar ones: those are what people use to sneak
+into other people's searches, and it shows.
 
-**Si publicas tambien en aleman**, añade `luftqualitat, feinstaub, raumluft`.
-En español, `calidad del aire, sensor de aire, domotica`.
-
----
-
-## Piezas necesarias
-
-| Pieza                                | Notas                                    |
-|--------------------------------------|------------------------------------------|
-| Waveshare ESP32-S3-Touch-AMOLED-1.75 | SKU 31261. La pantalla ya viene montada  |
-| Sensirion SEN66                      | Trae su cable de 6 hilos, solo se usan 4 |
-| 4 cables Dupont hembra-hembra        | Para el conector de expansión            |
-| Cable USB-C **de datos**             | Los de solo carga no valen               |
-| `[tornillos]`                        | Rellenar según la carcasa                |
-
-Opcional: batería LiPo 1S con conector MX1.25 y un altavoz pequeño para el
-aviso sonoro.
+**If you publish in German too**, add `luftqualitat, feinstaub, raumluft`. In
+Spanish, `calidad del aire, sensor de aire, domotica`.
 
 ---
 
-## Impresión
+## Parts needed
 
-**Rellenar con lo que hayas probado de verdad**, no con lo que suele
-recomendarse:
+| Part                                 | Notes                                        |
+|--------------------------------------|----------------------------------------------|
+| Waveshare ESP32-S3-Touch-AMOLED-1.75 | SKU 31261. The display comes already mounted |
+| Sensirion SEN66                      | Ships with its 6-wire cable, only 4 are used |
+| 4 Dupont wires, female-female        | For the expansion connector                  |
+| USB-C cable, **data**                | Charge-only ones will not work               |
+| `[screws]`                           | Fill in according to the enclosure           |
+
+Optional: a 1S LiPo battery with an MX1.25 connector and a small speaker for the
+sound alert.
+
+---
+
+## Printing
+
+**Fill in with what you have actually tested**, not with what is usually
+recommended:
 
 - Material: `[...]`
-- Altura de capa: `[...]`
-- Relleno: `[...]`
-- Soportes: `[...]`
-- Tiempo aproximado: `[...]`
+- Layer height: `[...]`
+- Infill: `[...]`
+- Supports: `[...]`
+- Approximate time: `[...]`
 
-> Si la carcasa se diseña para la contracción de un material concreto, decirlo
-> bien claro: imprimirla en otro hará que no encaje.
+> If the enclosure is designed around the shrinkage of a specific material, say
+> it very clearly: printing it in another one will mean it does not fit.
 
 ---
 
-## Montaje
+## Assembly
 
-1. Imprime las piezas.
-2. **Conecta el sensor a la placa** por el conector de expansión, siguiendo la
-   etiqueta serigrafiada y no el número de pin:
+1. Print the parts.
+2. **Connect the sensor to the board** through the expansion connector, going by
+   the silkscreen label and not by the pin number:
 
-   | Cable del SEN66 | Va a     |
-   |-----------------|----------|
-   | rojo (VDD)      | **3V3**  |
-   | negro (GND)     | **GND**  |
-   | verde (SDA)     | **IO17** |
-   | amarillo (SCL)  | **IO18** |
+   | SEN66 wire   | Goes to  |
+   |--------------|----------|
+   | red (VDD)    | **3V3**  |
+   | black (GND)  | **GND**  |
+   | green (SDA)  | **IO17** |
+   | yellow (SCL) | **IO18** |
 
-   Los cables azul y violeta no se conectan.
+   The blue and violet wires are not connected.
 
-3. Instala el firmware desde el navegador (enlace arriba).
-4. Al arrancar abre un punto de acceso llamado `SEN66-XXXXXX`. Conéctate,
-   entra en `192.168.4.1` y pon tu WiFi y tu broker MQTT.
+3. Install the firmware from the browser (link above).
+4. On start-up it opens an access point called `SEN66-XXXXXX`. Connect to it, go
+   to `192.168.4.1` and enter your WiFi and your MQTT broker.
 
-**Cuidado con dos cosas:**
+**Watch out for two things:**
 
-- El SEN66 funciona a **3,3 V** y en ese mismo conector, a dos pines de
-  distancia, hay 5 V. Equivocarse se carga el sensor.
-- El sensor **comparte dirección I2C** con el acelerómetro que la placa lleva
-  soldado. Por eso va en los pines IO17/IO18 y no en el bus principal.
+- The SEN66 runs at **3.3 V** and on that same connector, two pins away, there
+  is 5 V. Getting it wrong destroys the sensor.
+- The sensor **shares its I2C address** with the accelerometer the board has
+  soldered on. That is why it goes on pins IO17/IO18 and not on the main bus.
 
-Esquema completo con dibujo:
+Full diagram with a drawing:
 https://github.com/socquique/Monitor-SEN66/blob/main/docs/CABLEADO.md
 
 ---
 
-## Licencia sugerida para el modelo
+## Suggested license for the model
 
-**CC BY-NC-SA**: se puede usar, modificar y compartir, no vender, y las obras
-derivadas mantienen la misma licencia. Es coherente con el firmware, que va
-bajo PolyForm Noncommercial.
+**CC BY-NC-SA**: it can be used, modified and shared, not sold, and derivative
+works keep the same license. It is consistent with the firmware, which is under
+PolyForm Noncommercial.
 
-Ojo con la licencia exclusiva de MakerWorld: prohíbe publicar el modelo o sus
-derivados en otras plataformas. Si quieres que tu carcasa se pueda subir
-también a Printables o Thingiverse, no la elijas.
-
----
-
-## Créditos que conviene poner
-
-La idea vino del [PowerDot Air](https://makerworld.com/es/models/3029930-powerdot-air-home-assistant-air-sensor)
-de Scoolt96, que hace algo parecido con la Waveshare de 1,46" y pantalla LCD.
-Su firmware es cerrado; éste está escrito desde cero para otra pantalla.
-
-Decirlo tú primero es lo honesto, y además evita que alguien lo plantee en los
-comentarios como si lo hubieras copiado.
+Watch out for MakerWorld's exclusive license: it forbids publishing the model or
+its derivatives on other platforms. If you want your enclosure to be uploadable
+to Printables or Thingiverse as well, do not choose it.
 
 ---
 
-## Al diseñar la carcasa
+## Credits worth including
 
-Tres cosas que condicionan el diseño y es mejor saber antes de empezar:
+The idea came from [PowerDot Air](https://makerworld.com/es/models/3029930-powerdot-air-home-assistant-air-sensor)
+by Scoolt96, which does something similar with the 1.46" Waveshare and an LCD
+screen. Its firmware is closed; this one is written from scratch for a different
+display.
 
-1. **El SEN66 necesita que le entre y le salga aire.** Tiene un ventilador que
-   aspira por un lado y expulsa por otro. Si las dos aberturas quedan juntas
-   volverá a medir su propio aire y las lecturas serán planas y falsas.
-2. **Separa el sensor del calor de la placa.** La pantalla y el ESP32 calientan,
-   y eso sube la temperatura medida. En este montaje son ya **+1,2 °C** con los
-   cables al aire; encerrarlo todo junto lo empeora.
-3. **Deja llegar al USB-C y al botón lateral**, y prevé el hueco de la batería
-   y el altavoz si los vas a poner.
+Saying it yourself first is the honest thing to do, and it also keeps anybody
+from raising it in the comments as if you had copied it.
 
 ---
 
-## Description (English) — main listing text
+## When designing the enclosure
+
+Three things that shape the design and are better known before you start:
+
+1. **The SEN66 needs air coming in and going out.** It has a fan that draws air
+   in on one side and pushes it out on the other. If the two openings end up
+   together it will measure its own air again and the readings will be flat and
+   false.
+2. **Keep the sensor away from the heat of the board.** The display and the ESP32
+   warm up, and that raises the measured temperature. In this build it is already **+1.2 °C** with the wires out in the
+   open; shutting it all up together makes
+   it worse.
+3. **Leave the USB-C and the side button reachable**, and allow room for the
+   battery and the speaker if you are going to fit them.
+
+---
+
+## Description — main listing text
 
 An air quality meter for your desk. It uses a **Sensirion SEN66**, which
 measures nine things at once, and a round AMOLED display you can read from

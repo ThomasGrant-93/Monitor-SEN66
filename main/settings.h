@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include <stdbool.h>
@@ -50,87 +49,88 @@ typedef struct {
 
 
 /*
- * Инициализация настроек значениями по умолчанию.
- * Допускается передача NULL.
+ * Initialize settings with their default values.
+ * Passing NULL is allowed.
  */
 void settings_defaults(settings_t *settings);
 
 
 /*
- * Проверка строки POSIX TZ.
+ * Validate a POSIX TZ string.
  *
- * Accepta las cadenas ya usadas por el proyecto y variantes POSIX válidas
- * sin caracteres de control.
+ * Accepts the strings already used by the project and valid POSIX variants
+ * without control characters.
  */
 bool settings_timezone_valid(const char *tz);
 
 
 /*
- * Aplicación del TZ al proceso actual.
+ * Apply the TZ to the current process.
  *
- * Solo afecta a la representación local del tiempo; no toca RTC ni UTC.
+ * Only affects the local representation of time; it does not touch the RTC
+ * or UTC.
  */
 esp_err_t settings_apply_timezone(const char *tz);
 
 
 /*
- * Загрузка настроек из NVS.
+ * Load settings from NVS.
  *
- * При отсутствии сохранённой конфигурации возвращает ESP_OK
- * и оставляет значения по умолчанию.
+ * When there is no saved configuration it returns ESP_OK and leaves the
+ * default values in place.
  *
- * При повреждении или неподдерживаемой версии конфигурации
- * возвращает ошибку, не стирая NVS.
+ * On a corrupted or unsupported configuration version it returns an error
+ * without erasing NVS.
  */
 esp_err_t settings_load(void);
 
 
 /*
- * Сохранение текущих настроек в NVS.
+ * Save the current settings to NVS.
  */
 esp_err_t settings_save(void);
 
 
 /*
- * Получение указателя на глобальную структуру настроек.
+ * Get a pointer to the global settings structure.
  *
- * Оставлено для обратной совместимости.
- * Не обеспечивает синхронизацию при прямом изменении полей.
+ * Kept for backward compatibility.
+ * It does not provide synchronization when fields are modified directly.
  */
 settings_t *settings_get(void);
 
 
 /*
- * Получение согласованной копии настроек.
+ * Get a consistent copy of the settings.
  */
 esp_err_t settings_snapshot(settings_t *out);
 
 
 /*
- * Замена глобальной структуры настроек.
+ * Replace the global settings structure.
  *
- * Изменения сохраняются в RAM.
- * Для записи во Flash необходимо вызвать settings_save().
+ * Changes are kept in RAM.
+ * To write them to flash you must call settings_save().
  */
 esp_err_t settings_set(const settings_t *settings);
 
 
 /*
- * Сохранение состояния VOC-алгоритма в NVS.
+ * Save the VOC algorithm state to NVS.
  */
 esp_err_t settings_save_voc_state(const void *state, size_t len);
 
 
 /*
- * Загрузка состояния VOC-алгоритма из NVS.
+ * Load the VOC algorithm state from NVS.
  *
- * Размер загруженного состояния должен совпадать с len.
+ * The size of the loaded state must match len.
  */
 esp_err_t settings_load_voc_state(void *state, size_t len);
 
 
 /*
- * Проверка видимости страницы.
+ * Check whether a page is visible.
  */
 static inline bool settings_page_visible(
     const settings_t *settings,
@@ -140,5 +140,5 @@ static inline bool settings_page_visible(
         return false;
     }
 
-    return (settings->pages_mask & (uint8_t)(1U << page)) != 0U;
+    return (settings->pages_mask & (uint8_t) (1U << page)) != 0U;
 }

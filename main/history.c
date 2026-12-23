@@ -15,21 +15,18 @@
 //
 // CO2 is stored without scaling because multiplying it by 10 could exceed
 // the int16_t range. Other metrics retain one decimal place.
-static float hist_scale(air_metric_t metric)
-{
+static float hist_scale(air_metric_t metric) {
     return metric == AIR_CO2 ? 1.0f : 10.0f;
 }
 
 // Clear all accumulated values for the current slot.
-static void clear_accumulator(air_history_t *h)
-{
+static void clear_accumulator(air_history_t *h) {
     memset(h->acc, 0, sizeof(h->acc));
     memset(h->nacc, 0, sizeof(h->nacc));
 }
 
 // Clear all completed historical slots.
-static void clear_slots(air_history_t *h)
-{
+static void clear_slots(air_history_t *h) {
     for (int m = 0; m < AIR_METRIC_COUNT; m++) {
         for (int i = 0; i < AIR_HIST_SLOTS; i++) {
             h->v[m][i] = HIST_EMPTY;
@@ -38,8 +35,7 @@ static void clear_slots(air_history_t *h)
 }
 
 // Clamp a metric to the range representable by the history storage.
-static float clamp_for_storage(air_metric_t metric, float value)
-{
+static float clamp_for_storage(air_metric_t metric, float value) {
     const float scale = hist_scale(metric);
     const float limit = 32767.0f / scale;
 
@@ -55,8 +51,7 @@ static float clamp_for_storage(air_metric_t metric, float value)
 }
 
 // Convert a floating-point value into the internal int16_t representation.
-static int16_t to_raw(air_metric_t metric, float value)
-{
+static int16_t to_raw(air_metric_t metric, float value) {
     if (!isfinite(value)) {
         return HIST_EMPTY;
     }
@@ -64,17 +59,16 @@ static int16_t to_raw(air_metric_t metric, float value)
     const float scaled = clamp_for_storage(metric, value) *
                          hist_scale(metric);
 
-    return (int16_t)lrintf(scaled);
+    return (int16_t) lrintf(scaled);
 }
 
 // Convert an internal value back to float.
-static float from_raw(air_metric_t metric, int16_t raw)
-{
+static float from_raw(air_metric_t metric, int16_t raw) {
     if (raw == HIST_EMPTY) {
         return NAN;
     }
 
-    return (float)raw / hist_scale(metric);
+    return (float) raw / hist_scale(metric);
 }
 
 // Calculate the number of slots required to cover the requested time span.
@@ -82,8 +76,7 @@ static float from_raw(air_metric_t metric, int16_t raw)
 // Rounds up so a partial slot at the beginning of the window is included.
 static int span_slot_count(
     const air_history_t *h,
-    uint32_t span_seconds)
-{
+    uint32_t span_seconds) {
     if (h == NULL || h->slot_seconds == 0) {
         return 0;
     }
@@ -94,8 +87,8 @@ static int span_slot_count(
         slots = 1;
     } else {
         slots =
-            ((uint64_t)span_seconds + h->slot_seconds - 1) /
-            h->slot_seconds;
+                ((uint64_t) span_seconds + h->slot_seconds - 1) /
+                h->slot_seconds;
     }
 
     if (slots < 1) {
@@ -106,7 +99,7 @@ static int span_slot_count(
         slots = AIR_HIST_SLOTS;
     }
 
-    return (int)slots;
+    return (int) slots;
 }
 
 // -----------------------------------------------------------------------------
@@ -114,15 +107,14 @@ static int span_slot_count(
 // -----------------------------------------------------------------------------
 
 // Commit the current slot into the circular buffer and reset accumulators.
-static void commit(air_history_t *h)
-{
+static void commit(air_history_t *h) {
     for (int m = 0; m < AIR_METRIC_COUNT; m++) {
         if (h->nacc[m] > 0) {
             const float average =
-                h->acc[m] / (float)h->nacc[m];
+                    h->acc[m] / (float) h->nacc[m];
 
             h->v[m][h->head] = to_raw(
-                (air_metric_t)m,
+                (air_metric_t) m,
                 average
             );
         } else {
@@ -146,8 +138,7 @@ static void commit(air_history_t *h)
 static void accumulate_metric(
     air_history_t *h,
     air_metric_t metric,
-    float value)
-{
+    float value) {
     if (!isfinite(value)) {
         return;
     }
@@ -158,10 +149,10 @@ static void accumulate_metric(
 
     if (count < UINT16_MAX) {
         h->acc[metric] += value;
-        h->nacc[metric] = (uint16_t)(count + 1);
+        h->nacc[metric] = (uint16_t) (count + 1);
     } else {
         // Keep the count saturated and update the running mean.
-        const float mean = h->acc[metric] / (float)count;
+        const float mean = h->acc[metric] / (float) count;
 
         h->acc[metric] += value - mean;
     }
@@ -171,8 +162,7 @@ static void accumulate_metric(
 // Initialization
 // -----------------------------------------------------------------------------
 
-void air_history_init(air_history_t *h, uint32_t slot_seconds)
-{
+void air_history_init(air_history_t *h, uint32_t slot_seconds) {
     if (h == NULL) {
         return;
     }
@@ -194,13 +184,12 @@ void air_history_init(air_history_t *h, uint32_t slot_seconds)
 void air_history_push(
     air_history_t *h,
     const air_sample_t *s,
-    time_t now)
-{
+    time_t now) {
     if (h == NULL || h->slot_seconds == 0) {
         return;
     }
 
-    const int64_t timestamp = (int64_t)now;
+    const int64_t timestamp = (int64_t) now;
 
     // Negative Unix timestamps are not supported by this history.
     if (timestamp < 0) {
@@ -208,7 +197,7 @@ void air_history_push(
     }
 
     const int64_t slot =
-        timestamp / (int64_t)h->slot_seconds;
+            timestamp / (int64_t) h->slot_seconds;
 
     // First timestamp received.
     if (h->cur_slot < 0) {
@@ -230,7 +219,7 @@ void air_history_push(
     // Advance the circular buffer when one or more slots have elapsed.
     else if (slot > h->cur_slot) {
         const uint64_t gap =
-            (uint64_t)(slot - h->cur_slot);
+                (uint64_t) (slot - h->cur_slot);
 
         if (gap > AIR_HIST_SLOTS) {
             // The previous history is older than the retained time window.
@@ -247,7 +236,7 @@ void air_history_push(
             for (uint64_t i = 0; i < gap; i++) {
                 commit(h);
 
-                h->head = (uint16_t)(
+                h->head = (uint16_t) (
                     (h->head + 1) % AIR_HIST_SLOTS
                 );
             }
@@ -256,16 +245,19 @@ void air_history_push(
         }
     }
 
-    // The timeline has already advanced, even when the sample is invalid.
-    // This is important: missing sensor readings must appear as gaps.
-    if (s == NULL || !s->valid) {
+    // The timeline has already advanced, even when the sample carries no
+    // measurement. Each metric is accepted or skipped individually by
+    // accumulate_metric() depending on whether its value is finite, so a
+    // sample that only carries noise still records noise while the air
+    // quality metrics remain gaps.
+    if (s == NULL) {
         return;
     }
 
     for (int m = 0; m < AIR_METRIC_COUNT; m++) {
         accumulate_metric(
             h,
-            (air_metric_t)m,
+            (air_metric_t) m,
             s->v[m]
         );
     }
@@ -284,10 +276,9 @@ void air_history_push(
 static float slot_value(
     const air_history_t *h,
     air_metric_t metric,
-    int64_t slot)
-{
+    int64_t slot) {
     if (h == NULL ||
-        (unsigned)metric >= AIR_METRIC_COUNT ||
+        (unsigned) metric >= AIR_METRIC_COUNT ||
         h->cur_slot < 0 ||
         h->slot_seconds == 0 ||
         h->head >= AIR_HIST_SLOTS) {
@@ -308,7 +299,7 @@ static float slot_value(
     }
 
     // Do not expose uninitialized slots from before the history started.
-    if (back > (int64_t)h->filled) {
+    if (back > (int64_t) h->filled) {
         return NAN;
     }
 
@@ -319,13 +310,13 @@ static float slot_value(
         }
 
         const float average =
-            h->acc[metric] / (float)h->nacc[metric];
+                h->acc[metric] / (float) h->nacc[metric];
 
         return isfinite(average) ? average : NAN;
     }
 
     // Completed slot: resolve its circular buffer position.
-    int index = (int)h->head - (int)back;
+    int index = (int) h->head - (int) back;
 
     if (index < 0) {
         index += AIR_HIST_SLOTS;
@@ -346,8 +337,7 @@ int air_history_series(
     air_metric_t metric,
     uint32_t span_seconds,
     float *out,
-    int out_len)
-{
+    int out_len) {
     if (out == NULL || out_len <= 0) {
         return 0;
     }
@@ -359,7 +349,7 @@ int air_history_series(
     }
 
     if (h == NULL ||
-        (unsigned)metric >= AIR_METRIC_COUNT ||
+        (unsigned) metric >= AIR_METRIC_COUNT ||
         h->cur_slot < 0 ||
         h->slot_seconds == 0) {
         return 0;
@@ -383,20 +373,20 @@ int air_history_series(
         if (span_slots >= out_len) {
             // Lower output resolution than the history:
             // average the slots assigned to this output point.
-            const int lo = (int)(
-                (uint64_t)span_slots * (uint64_t)i /
-                (uint64_t)out_len
+            const int lo = (int) (
+                (uint64_t) span_slots * (uint64_t) i /
+                (uint64_t) out_len
             );
 
-            const int hi = (int)(
-                (uint64_t)span_slots * (uint64_t)(i + 1) /
-                (uint64_t)out_len
+            const int hi = (int) (
+                (uint64_t) span_slots * (uint64_t) (i + 1) /
+                (uint64_t) out_len
             );
 
             for (int k = lo; k < hi; k++) {
                 // Output index zero represents the oldest slot.
                 const int64_t slot =
-                    h->cur_slot - (span_slots - 1 - k);
+                        h->cur_slot - (span_slots - 1 - k);
 
                 const float value = slot_value(
                     h,
@@ -416,16 +406,16 @@ int air_history_series(
             // map each output point to the nearest slot center.
             // Multiple output points may reference the same slot.
             const uint64_t numerator =
-                (2ULL * (uint64_t)i + 1ULL) *
-                (uint64_t)span_slots;
+                    (2ULL * (uint64_t) i + 1ULL) *
+                    (uint64_t) span_slots;
 
             const uint64_t denominator =
-                2ULL * (uint64_t)out_len;
+                    2ULL * (uint64_t) out_len;
 
-            const int k = (int)(numerator / denominator);
+            const int k = (int) (numerator / denominator);
 
             const int64_t slot =
-                h->cur_slot - (span_slots - 1 - k);
+                    h->cur_slot - (span_slots - 1 - k);
 
             const float value = slot_value(
                 h,
@@ -440,7 +430,7 @@ int air_history_series(
         }
 
         if (count > 0) {
-            out[i] = sum / (float)count;
+            out[i] = sum / (float) count;
             found++;
         }
     }
@@ -457,8 +447,7 @@ bool air_history_range(
     air_metric_t metric,
     uint32_t span_seconds,
     float *out_min,
-    float *out_max)
-{
+    float *out_max) {
     if (out_min != NULL) {
         *out_min = NAN;
     }
@@ -468,7 +457,7 @@ bool air_history_range(
     }
 
     if (h == NULL ||
-        (unsigned)metric >= AIR_METRIC_COUNT ||
+        (unsigned) metric >= AIR_METRIC_COUNT ||
         out_min == NULL ||
         out_max == NULL ||
         h->cur_slot < 0 ||

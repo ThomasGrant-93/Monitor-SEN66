@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include <stdbool.h>
@@ -42,11 +41,11 @@
 #define PMU_CACHE_MS 2000
 
 typedef struct {
-    bool present;       // Battery detected.
-    bool charging;      // Battery current direction indicates charging.
-    bool vbus;          // Valid external USB power detected.
+    bool present; // Battery detected.
+    bool charging; // Battery current direction indicates charging.
+    bool vbus; // Valid external USB power detected.
 
-    int8_t percent;     // Battery percentage, 0..100; -1 if unavailable.
+    int8_t percent; // Battery percentage, 0..100; -1 if unavailable.
     uint16_t millivolts; // Battery voltage in mV; 0 if unavailable.
 } pmu_status_t;
 

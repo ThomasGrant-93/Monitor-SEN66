@@ -1,13 +1,13 @@
-// Mapa de pines — Waveshare ESP32-S3-Touch-AMOLED-1.75 (SKU 31261)
+// Pin map — Waveshare ESP32-S3-Touch-AMOLED-1.75 (SKU 31261)
 //
-// Los pines de la placa estan VERIFICADOS en cuatro proyectos previos
-// (Hamlet, TamaPoke, CapsuleRadar-AIS, PlaneRadar2.0). No re-derivarlos.
-// Fuentes: https://devices.esphome.io/devices/waveshare-esp32-s3-touch-amoled-175/
+// These board pins are VERIFIED across four previous projects
+// (Hamlet, TamaPoke, CapsuleRadar-AIS, PlaneRadar2.0). Do not re-derive them.
+// Sources: https://devices.esphome.io/devices/waveshare-esp32-s3-touch-amoled-175/
 //          https://www.waveshare.com/wiki/ESP32-S3-Touch-AMOLED-1.75
 #pragma once
 
-// ---------------------------------------------------------------- pantalla
-// AMOLED CO5300, QSPI, 466x466 redonda
+// ----------------------------------------------------------------- display
+// AMOLED CO5300, QSPI, 466x466 round
 #define BOARD_LCD_H_RES        466
 #define BOARD_LCD_V_RES        466
 #define BOARD_LCD_QSPI_HOST    SPI2_HOST
@@ -19,63 +19,64 @@
 #define BOARD_LCD_PIN_CS       12
 #define BOARD_LCD_PIN_RST      39
 
-// Rotacion por hardware (MADCTL): 0, 90, 180 o 270. Ajustar segun donde
-// quede el USB-C al montar la carcasa. OJO: la macro gira en sentido
-// ANTIHORARIO, asi que para enderezar la imagen hay que restar, no sumar.
+// Hardware rotation (MADCTL): 0, 90, 180 or 270. Adjust depending on where
+// the USB-C ends up once the enclosure is assembled. NOTE: the macro rotates
+// COUNTER-CLOCKWISE, so to straighten the image you have to subtract, not add.
 #define BOARD_LCD_ROTATION     0
 
-// El tactil NO comparte origen con el panel: en esta placa esta montado a
-// 180 grados de el. Se deduce de la propia placa (con el panel a 0 la imagen
-// sale derecha pero los gestos van al reves) y encaja con lo que hacia el
-// firmware para 90 y 270, que si estaban probados.
+// The touch panel does NOT share its origin with the display: on this board
+// it is mounted at 180 degrees relative to it. This is deduced from the board
+// itself (with the display at 0 the image is upright but the gestures are
+// reversed) and matches what the firmware used to do for 90 and 270, which
+// were the tested cases.
 //
-// Antes los dos bloques #if de display.c estaban escritos a mano y aplicaban
-// este desfase solo en 90 y 270, no en 0 ni en 180: por eso al cambiar la
-// rotacion se invertian los gestos. Derivarlo evita volver a descuadrarlo.
+// The two #if blocks in display.c used to be hand-written and applied this
+// offset only at 90 and 270, not at 0 or 180: that is why changing the
+// rotation reversed the gestures. Deriving it prevents getting it wrong again.
 #define BOARD_TOUCH_ROTATION   (((BOARD_LCD_ROTATION) + 180) % 360)
 
-// ------------------------------------------------------------------ tactil
-// CST9217 (I2C 0x5A) — comparte bus con IMU/RTC/PMU/audio
+// ------------------------------------------------------------------- touch
+// CST9217 (I2C 0x5A) — shares the bus with IMU/RTC/PMU/audio
 #define BOARD_TOUCH_PIN_INT    11
 #define BOARD_TOUCH_PIN_RST    40
 
-// ------------------------------------------------------- bus I2C de a bordo
+// ----------------------------------------------------- on-board I2C bus
 // CST9217 0x5A · QMI8658 0x6B · PCF85063 0x51 · AXP2101 0x34 · ES8311 0x18
 #define BOARD_I2C_PORT         0
 #define BOARD_I2C_PIN_SDA      15
 #define BOARD_I2C_PIN_SCL      14
 
-// ------------------------------------------------------ bus I2C del SEN66
-// OJO: el SEN66 responde en 0x6B, la MISMA direccion que el IMU QMI8658 de
-// la placa. No pueden convivir en el bus de a bordo: el SEN66 va en su
-// propio bus I2C (puerto 1) sobre GPIOs del header de 8 pines, ademas a
-// 100 kHz, que es el maximo que admite el sensor.
+// ------------------------------------------------------- SEN66 I2C bus
+// NOTE: the SEN66 responds at 0x6B, the SAME address as the board's QMI8658
+// IMU. They cannot coexist on the on-board bus: the SEN66 goes on its own
+// I2C bus (port 1) over GPIOs from the 8-pin header, and at 100 kHz, which is
+// the fastest rate the sensor supports.
 //
-// Header de expansion de 8 pines. Cablear SIEMPRE por la etiqueta
-// serigrafiada, no por numero de pin: la serigrafia de la placa lee, de
-// izquierda a derecha vista por detras con el USB-C a la derecha,
+// 8-pin expansion header. ALWAYS wire by the silkscreen label, never by pin
+// number: the board silkscreen reads, left to right seen from the back with
+// the USB-C on the right,
 //
 //   IO18 · IO17 · IO16 · RXD · TXD · 3V3 · GND · VBUS
 //
-// que NO coincide con el orden 1..8 que publica la HARDWARE_REFERENCE.md
-// oficial (alli 1=VBUS ... 6=GPIO17, 7=GPIO18, 8=GPIO16). Manda el cobre.
-// Logica de 3.3V y NO tolerante a 5V; el VBUS son 5 V del USB.
+// which does NOT match the 1..8 order published in the official
+// HARDWARE_REFERENCE.md (there 1=VBUS ... 6=GPIO17, 7=GPIO18, 8=GPIO16).
+// The copper wins. 3.3V logic, NOT 5V tolerant; VBUS is the 5 V from USB.
 #define BOARD_SEN66_I2C_PORT   1
-#define BOARD_SEN66_PIN_SDA    17  // etiqueta IO17
-#define BOARD_SEN66_PIN_SCL    18  // etiqueta IO18
+#define BOARD_SEN66_PIN_SDA    17  // label IO17
+#define BOARD_SEN66_PIN_SCL    18  // label IO18
 
-// Pares que prueba el autodetector si el sensor no contesta en los de
-// arriba (por si se cablea distinto). Solo GPIOs realmente libres del
-// header: 16, 17, 18 y el UART0 (43/44). OJO con lo que parece libre y no
-// lo esta: GPIO13 es LCD_TE y GPIO21 es QMI_INT2.
+// Pairs the autodetector tries when the sensor does not answer on the ones
+// above (in case it is wired differently). Only GPIOs that are actually free
+// on the header: 16, 17, 18 and UART0 (43/44). Watch out for what looks free
+// but is not: GPIO13 is LCD_TE and GPIO21 is QMI_INT2.
 #define BOARD_SEN66_CANDIDATES { {17, 18}, {16, 17}, {18, 16}, {43, 44}, {16, 18} }
 
-// Senal de tearing-effect del CO5300. Sin usar de momento, pero existe:
-// sincronizar el volcado con ella es la via para matar el tearing.
+// CO5300 tearing-effect signal. Currently unused, but it exists:
+// syncing the flush to it is the way to kill tearing.
 #define BOARD_LCD_PIN_TE       13
 
 // ------------------------------------------------------------------- audio
-// I2S ES8311 (sin usar en v1, aqui por referencia)
+// ES8311 I2S (unused in v1, kept here for reference)
 #define BOARD_I2S_PIN_MCLK     42
 #define BOARD_I2S_PIN_BCLK     9
 #define BOARD_I2S_PIN_LRCLK    45

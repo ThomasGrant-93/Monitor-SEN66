@@ -1,92 +1,93 @@
-# Cableado del SEN66
+# SEN66 wiring
 
-Cuatro cables. El sensor viene con el juego JST GH de **seis** conductores,
-pero dos no se usan: el SEN66 no tiene pin de seleccion de interfaz (eso era
-el SEN5x) y habla I2C directamente.
+Four wires. The sensor comes with a JST GH set of **six** conductors,
+but two are not used: the SEN66 has no interface selection pin (that was
+the SEN5x) and speaks I2C directly.
 
 ```
- Header de la placa, VISTO POR DETRAS con el USB-C a la derecha.
- Cada pin lleva su nombre serigrafiado al lado: se cablea por ETIQUETA,
- no contando pines.
+ Header of the board, SEEN FROM BEHIND with the USB-C on the right.
+ Each pin carries its silkscreen name alongside it: you wire by LABEL,
+ not by counting pins.
 
   ┌──────┬──────┬──────┬─────┬─────┬─────┬─────┬──────┐
   │ IO18 │ IO17 │ IO16 │ RXD │ TXD │ 3V3 │ GND │ VBUS │
   └──┬───┴──┬───┴──────┴─────┴─────┴──┬──┴──┬──┴──────┘
      │      │                         │     │        ^^^^
-  amarillo verde                    rojo  negro     no tocar
+  yellow   green                    red   black     do not touch
      SCL    SDA                      VDD    GND       (5 V)
       │      │                         │     │
       └──────┴────────► SEN66 ◄────────┴─────┘
 
- Conector del SEN66 (JST GH de 6), cable saliendo hacia arriba:
- el pin 1 es el extremo del cable ROJO.
+ SEN66 connector (6-pin JST GH), cable coming out upwards:
+ pin 1 is the end of the RED wire.
 
-  1 rojo VDD · 2 negro GND · 3 verde SDA · 4 amarillo SCL
-  5 azul NC  · 6 violeta NC          (5 y 6 sin conectar)
+  1 red  VDD · 2 black GND · 3 green SDA · 4 yellow   SCL
+  5 blue NC  · 6 violet  NC          (5 and 6 not connected)
 ```
 
-## Tabla
+## Table
 
-| Pin SEN66 | Color del cable | → | Etiqueta en la placa                    |
-|-----------|-----------------|---|-----------------------------------------|
-| 1 VDD     | rojo            | → | **3V3**                                 |
-| 2 GND     | negro           | → | **GND**                                 |
-| 3 SDA     | verde           | → | **IO17**                                |
-| 4 SCL     | amarillo        | → | **IO18**                                |
-| 5 NC      | azul            |   | *sin conectar* (unido por dentro a GND) |
-| 6 NC      | violeta         |   | *sin conectar* (unido por dentro a VDD) |
+| Pin SEN66 | Wire color | → | Label on the board                       |
+|-----------|------------|---|------------------------------------------|
+| 1 VDD     | red        | → | **3V3**                                  |
+| 2 GND     | black      | → | **GND**                                  |
+| 3 SDA     | green      | → | **IO17**                                 |
+| 4 SCL     | yellow     | → | **IO18**                                 |
+| 5 NC      | blue       |   | *not connected* (internally tied to GND) |
+| 6 NC      | violet     |   | *not connected* (internally tied to VDD) |
 
-**Como orientar el conector del sensor**: con el cable saliendo hacia arriba,
-el pin 1 es el extremo del **cable rojo**, y el orden es rojo, negro, verde,
-amarillo, azul, violeta. El azul y el violeta se cortan o se aislan con
-termorretractil: estan unidos internamente a GND y VDD y no aportan nada.
+**How to orient the sensor connector**: with the cable coming out upwards,
+pin 1 is the end of the **red wire**, and the order is red, black, green,
+yellow, blue, violet. The blue and the violet ones are cut or insulated with
+heat-shrink tubing: they are internally tied to GND and VDD and add nothing.
 
-**No te fies de los numeros de pin del header.** La serigrafia de la placa
-lee `IO18 IO17 IO16 RXD TXD 3V3 GND VBUS` de izquierda a derecha (por
-detras, USB-C a la derecha), que NO es el orden que da la numeracion 1..8 de
-la `HARDWARE_REFERENCE.md` oficial. Manda lo que esta impreso en el cobre.
+**Do not trust the header pin numbers.** The board silkscreen reads
+`IO18 IO17 IO16 RXD TXD 3V3 GND VBUS` from left to right (from behind, USB-C on
+the right), which is NOT the order given by the 1..8 numbering of the official
+`HARDWARE_REFERENCE.md`. What is printed on the copper is what rules.
 
-## Avisos que importan
+## Warnings that matter
 
-- **A 3V3, nunca a VBUS.** El SEN66 quiere **3,3 V ±5 %** — margen estrecho.
-  El VBUS (5 V del USB) es el pin del **extremo derecho**, pegado al GND y a
-  dos posiciones del 3V3: es el error facil de cometer. Los GPIO de la placa **no toleran 5 V**.
-- **Corriente: picos de hasta 350 mA.** Es el aviso de Sensirion en su propio
-  driver, y la documentacion de Waveshare no especifica cuanta corriente
-  puede dar el 3V3 del header. En la practica el buck de 3,3 V del AXP2101
-  va sobrado, pero hay que **alimentar la placa con un cargador USB-C de 1 A
-  o mas**, no desde un puerto de hub. Sintomas de que no llega: reinicios por
-  brownout, errores de CRC en el I2C o `fan_error` en el estado del sensor.
-  Solucion en ese caso: fuente de 3,3 V aparte para el sensor, GND comun.
-- **La direccion I2C del SEN66 es `0x6B`, la misma que el IMU QMI8658** de a
-  bordo. Por eso el sensor va a GPIO17/18 en un bus I2C aparte (puerto 1) y
-  no al bus principal (GPIO14/15): en el mismo bus se pisarian.
-- **Ojo con los GPIO que parecen libres y no lo estan**: GPIO13 es la senal
-  LCD_TE del display y GPIO21 es la interrupcion INT2 del IMU. Los unicos
-  realmente libres del header son **16, 17 y 18** (mas el UART0 en 43/44, si
-  no se necesita la consola serie).
-- **Cables cortos.** El bus va a 100 kHz con las pull-ups internas del
-  ESP32-S3 (~45 kΩ, flojas). Con 10–15 cm de Dupont funciona; si se alargan
-  mucho y aparecen errores de CRC, poner pull-ups externas de 4,7 kΩ a 3V3
-  en SDA y SCL.
+- **At 3V3, never at VBUS.** The SEN66 wants **3.3 V ±5 %** — a narrow margin.
+  The VBUS (5 V from the USB) is the pin at the **right-hand end**, next to GND
+  and two positions from 3V3: it is the easy mistake to make. The board's GPIOs **do not tolerate 5 V**.
+- **Current: peaks of up to 350 mA.** It is Sensirion's warning in their own
+  driver, and Waveshare's documentation does not specify how much current the
+  header's 3V3 can deliver. In practice the AXP2101's 3.3 V buck is more than
+  enough, but the board has to be **powered from a 1 A or higher USB-C
+  charger**, not from a hub port. Symptoms that it is not enough: brownout
+  resets, I2C CRC errors or `fan_error` in the sensor status. Fix in that case:
+  a separate 3.3 V supply for the sensor, common GND.
+- **The SEN66's I2C address is `0x6B`, the same as the on-board QMI8658 IMU.**
+  That is why the sensor goes to GPIO17/18 on a separate I2C bus (port 1) and
+  not to the main bus (GPIO14/15): on the same bus they would step on each
+  other.
+- **Watch out for the GPIOs that look free and are not**: GPIO13 is the
+  display's LCD_TE signal and GPIO21 is the IMU's INT2 interrupt. The only ones
+  really free on the header are **16, 17 and 18** (plus UART0 on 43/44, if the
+  serial console is not needed).
+- **Short wires.** The bus runs at 100 kHz with the ESP32-S3's internal
+  pull-ups (~45 kΩ, weak). With 10–15 cm of Dupont wire it works; if they get
+  much longer and CRC errors show up, fit external 4.7 kΩ pull-ups to 3V3 on
+  SDA and SCL.
 
-## Comprobacion al arrancar
+## Check at startup
 
-Si algo no esta donde toca, el firmware lo dice por consola (`idf.py monitor`):
+If something is not where it should be, the firmware says so on the console (`idf.py monitor`):
 
 ```
-I (1500) sen66: producto: 'SEN66'
-I (1500) sen66: listo en SDA=17 SCL=18
-I (1520) app: SEN66 serie 0123456789ABCDEF, firmware 2.3
+I (1500) sen66: detected product: 'SEN66'
+I (1500) sen66: SEN66 initialized on SDA=17 SCL=18
+I (1520) app: SEN66 serial 0123456789ABCDEF, firmware 2.3
 ```
 
-Si no contesta en GPIO17/18, barre los otros pares del header y avisa de cual
-funciona. Y si no aparece en ninguno, es cableado: revisar 3V3, GND y que los
-cables no esten cruzados.
+If it does not answer on GPIO17/18, it sweeps the other header pairs and
+reports which one works. And if it does not show up on any of them, it is
+wiring: check 3V3, GND and that the wires are not crossed.
 
-## Fuentes
+## Sources
 
-- [Referencia de hardware oficial de la placa](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75/blob/main/HARDWARE_REFERENCE.md)
-  (header H2 y mapa completo de GPIO).
-- [Driver oficial del SEN66](https://github.com/Sensirion/arduino-i2c-sen66)
-  (pinout del sensor, colores de cable, tension y el aviso de los 350 mA).
+- [Official hardware reference for the board](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75/blob/main/HARDWARE_REFERENCE.md)
+  (H2 header and full GPIO map).
+- [Official SEN66 driver](https://github.com/Sensirion/arduino-i2c-sen66)
+  (sensor pinout, wire colors, voltage and the 350 mA warning).

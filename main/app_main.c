@@ -70,11 +70,11 @@ typedef struct {
     int64_t last_read_us;
     int64_t measurement_started_us;
 
-    bool sensor_ok;          // Sensor initialized and available for commands.
-    bool measuring;          // Continuous measurement is currently running.
-    bool had_reading;        // At least one successful sample in this run.
+    bool sensor_ok; // Sensor initialized and available for commands.
+    bool measuring; // Continuous measurement is currently running.
+    bool had_reading; // At least one successful sample in this run.
     bool on_battery;
-    bool command_pending;    // Serializes all sensor maintenance commands.
+    bool command_pending; // Serializes all sensor maintenance commands.
 
     char recal_message[96];
 } app_state_t;
@@ -86,10 +86,10 @@ static app_state_t s_state;
 static int16_t s_noise_offset_db;
 
 static void sensor_task(void *arg);
+
 static esp_err_t fan_clean_run(void);
 
-static bool state_snapshot(app_state_t *out)
-{
+static bool state_snapshot(app_state_t *out) {
     if (out == NULL || s_state_lock == NULL) {
         return false;
     }
@@ -103,8 +103,7 @@ static bool state_snapshot(app_state_t *out)
     return true;
 }
 
-static void state_set_sensor_offline(void)
-{
+static void state_set_sensor_offline(void) {
     if (xSemaphoreTake(s_state_lock, portMAX_DELAY) != pdTRUE) {
         return;
     }
@@ -119,8 +118,7 @@ static void state_set_sensor_offline(void)
     xSemaphoreGive(s_state_lock);
 }
 
-static void state_set_measurement_started(void)
-{
+static void state_set_measurement_started(void) {
     const int64_t now_us = esp_timer_get_time();
 
     if (xSemaphoreTake(s_state_lock, portMAX_DELAY) != pdTRUE) {
@@ -137,8 +135,7 @@ static void state_set_measurement_started(void)
     xSemaphoreGive(s_state_lock);
 }
 
-static void state_set_measurement_stopped(void)
-{
+static void state_set_measurement_stopped(void) {
     if (xSemaphoreTake(s_state_lock, portMAX_DELAY) != pdTRUE) {
         return;
     }
@@ -148,8 +145,7 @@ static void state_set_measurement_stopped(void)
     xSemaphoreGive(s_state_lock);
 }
 
-static void state_set_sample(const air_sample_t *sample, int64_t timestamp_us)
-{
+static void state_set_sample(const air_sample_t *sample, int64_t timestamp_us) {
     if (sample == NULL || xSemaphoreTake(s_state_lock, portMAX_DELAY) != pdTRUE) {
         return;
     }
@@ -161,8 +157,24 @@ static void state_set_sample(const air_sample_t *sample, int64_t timestamp_us)
     xSemaphoreGive(s_state_lock);
 }
 
-static void state_set_battery(bool on_battery)
-{
+// Update only the noise metric of the shared sample.
+//
+// The microphone is an independent subsystem, so its reading has to reach the
+// UI, the history and MQTT even while the SEN66 is unavailable. Touching
+// nothing but v[AIR_NOISE] leaves the sensor freshness fields (last_read_us
+// and had_reading) untouched, which stall detection and recovery rely on.
+static void state_set_noise(float db) {
+    if (s_state_lock == NULL ||
+        xSemaphoreTake(s_state_lock, portMAX_DELAY) != pdTRUE) {
+        return;
+    }
+
+    s_state.sample.v[AIR_NOISE] = db;
+
+    xSemaphoreGive(s_state_lock);
+}
+
+static void state_set_battery(bool on_battery) {
     if (xSemaphoreTake(s_state_lock, portMAX_DELAY) != pdTRUE) {
         return;
     }
@@ -172,8 +184,7 @@ static void state_set_battery(bool on_battery)
     xSemaphoreGive(s_state_lock);
 }
 
-static void state_set_recal_message(const char *message)
-{
+static void state_set_recal_message(const char *message) {
     if (message == NULL) {
         message = "";
     }
@@ -187,8 +198,7 @@ static void state_set_recal_message(const char *message)
     xSemaphoreGive(s_state_lock);
 }
 
-static void state_set_command_pending(bool pending)
-{
+static void state_set_command_pending(bool pending) {
     if (xSemaphoreTake(s_state_lock, portMAX_DELAY) != pdTRUE) {
         return;
     }
@@ -202,9 +212,8 @@ static void state_set_command_pending(bool pending)
 /* Settings helpers                                                           */
 /* -------------------------------------------------------------------------- */
 
-static esp_err_t settings_update_fan_clean_time(time_t timestamp)
-{
-    if (timestamp < VALID_EPOCH_MIN || (uint64_t)timestamp > UINT32_MAX) {
+static esp_err_t settings_update_fan_clean_time(time_t timestamp) {
+    if (timestamp < VALID_EPOCH_MIN || (uint64_t) timestamp > UINT32_MAX) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -214,7 +223,7 @@ static esp_err_t settings_update_fan_clean_time(time_t timestamp)
         return err;
     }
 
-    cfg.last_fan_clean = (uint32_t)timestamp;
+    cfg.last_fan_clean = (uint32_t) timestamp;
 
     err = settings_set(&cfg);
     if (err != ESP_OK) {
@@ -229,29 +238,27 @@ static esp_err_t settings_update_fan_clean_time(time_t timestamp)
 /* -------------------------------------------------------------------------- */
 
 // Convert a UTC struct tm to epoch seconds without relying on timegm().
-static time_t tm_to_utc(const struct tm *t)
-{
+static time_t tm_to_utc(const struct tm *t) {
     int year = t->tm_year + 1900;
-    const unsigned month = (unsigned)t->tm_mon + 1U;
+    const unsigned month = (unsigned) t->tm_mon + 1U;
     year -= month <= 2U;
 
     const int era = (year >= 0 ? year : year - 399) / 400;
-    const unsigned year_of_era = (unsigned)(year - era * 400);
-    const unsigned shifted_month = (unsigned)((int)month + (month > 2U ? -3 : 9));
+    const unsigned year_of_era = (unsigned) (year - era * 400);
+    const unsigned shifted_month = (unsigned) ((int) month + (month > 2U ? -3 : 9));
     const unsigned day_of_year = (153U * shifted_month + 2U) / 5U +
-                                 (unsigned)t->tm_mday - 1U;
+                                 (unsigned) t->tm_mday - 1U;
     const unsigned day_of_era = year_of_era * 365U + year_of_era / 4U -
                                 year_of_era / 100U + day_of_year;
 
-    const int64_t days = (int64_t)era * 146097LL + (int64_t)day_of_era - 719468LL;
-    const int64_t seconds = days * 86400LL + (int64_t)t->tm_hour * 3600LL +
-                            (int64_t)t->tm_min * 60LL + (int64_t)t->tm_sec;
+    const int64_t days = (int64_t) era * 146097LL + (int64_t) day_of_era - 719468LL;
+    const int64_t seconds = days * 86400LL + (int64_t) t->tm_hour * 3600LL +
+                            (int64_t) t->tm_min * 60LL + (int64_t) t->tm_sec;
 
-    return (time_t)seconds;
+    return (time_t) seconds;
 }
 
-static void clock_from_rtc(void)
-{
+static void clock_from_rtc(void) {
     struct tm tm_utc = {0};
     const esp_err_t err = rtc_pcf85063_get(&tm_utc);
 
@@ -284,8 +291,7 @@ static void clock_from_rtc(void)
     ESP_LOGI(TAG, "System time restored from RTC: %s", asctime(&tm_utc));
 }
 
-static void clock_to_rtc(void)
-{
+static void clock_to_rtc(void) {
     const time_t now = time(NULL);
     if (now < VALID_EPOCH_MIN) {
         ESP_LOGW(TAG, "Skipping RTC update: system time is not valid");
@@ -310,8 +316,7 @@ static void clock_to_rtc(void)
 /* SEN66 configuration and VOC persistence                                    */
 /* -------------------------------------------------------------------------- */
 
-static void voc_state_restore(void)
-{
+static void voc_state_restore(void) {
     uint8_t state[SEN66_VOC_STATE_LEN];
 
     if (settings_load_voc_state(state, sizeof(state)) != ESP_OK) {
@@ -326,8 +331,7 @@ static void voc_state_restore(void)
     }
 }
 
-static void voc_state_save(void)
-{
+static void voc_state_save(void) {
     uint8_t state[SEN66_VOC_STATE_LEN];
 
     if (sen66_get_voc_state(state) != ESP_OK) {
@@ -345,8 +349,7 @@ static void voc_state_save(void)
     }
 }
 
-static void sensor_configure(void)
-{
+static void sensor_configure(void) {
     settings_t cfg;
     if (settings_snapshot(&cfg) != ESP_OK) {
         ESP_LOGE(TAG, "Unable to snapshot settings for SEN66 configuration");
@@ -401,8 +404,7 @@ typedef struct {
     uint16_t ppm;
 } sensor_cmd_t;
 
-static bool sensor_command_submit(const sensor_cmd_t *command)
-{
+static bool sensor_command_submit(const sensor_cmd_t *command) {
     if (command == NULL || s_sensor_cmd_queue == NULL || s_state_lock == NULL) {
         return false;
     }
@@ -449,8 +451,7 @@ static bool sensor_command_submit(const sensor_cmd_t *command)
     return true;
 }
 
-static bool recal_request(uint16_t ppm)
-{
+static bool recal_request(uint16_t ppm) {
     if (ppm < 400U || ppm > 2000U) {
         return false;
     }
@@ -468,8 +469,7 @@ static bool recal_request(uint16_t ppm)
     return true;
 }
 
-static void recal_status(char *out, size_t len)
-{
+static void recal_status(char *out, size_t len) {
     if (out == NULL || len == 0U) {
         return;
     }
@@ -483,8 +483,7 @@ static void recal_status(char *out, size_t len)
     strlcpy(out, state.recal_message, len);
 }
 
-static bool fan_request(bool on)
-{
+static bool fan_request(bool on) {
     const sensor_cmd_t command = {
         .type = on ? SENSOR_CMD_FAN_START : SENSOR_CMD_FAN_STOP,
         .ppm = 0U,
@@ -493,8 +492,7 @@ static bool fan_request(bool on)
     return sensor_command_submit(&command);
 }
 
-static bool fanclean_request(void)
-{
+static bool fanclean_request(void) {
     const sensor_cmd_t command = {
         .type = SENSOR_CMD_FAN_CLEAN,
         .ppm = 0U,
@@ -507,8 +505,7 @@ static bool fanclean_request(void)
 /* Sensor maintenance operations — sensor_task only                           */
 /* -------------------------------------------------------------------------- */
 
-static void recal_run(uint16_t ppm)
-{
+static void recal_run(uint16_t ppm) {
     char message[96];
     uint8_t voc_state[SEN66_VOC_STATE_LEN];
     const bool have_voc_state = sen66_get_voc_state(voc_state) == ESP_OK;
@@ -524,7 +521,7 @@ static void recal_run(uint16_t ppm)
     }
 
     if (err == ESP_OK && raw_correction != 0xFFFFU) {
-        const int correction = (int)raw_correction - 0x8000;
+        const int correction = (int) raw_correction - 0x8000;
         snprintf(message, sizeof(message),
                  "Recalibrated to %u ppm (offset %+d ppm)", ppm, correction);
         ESP_LOGI(TAG, "%s", message);
@@ -555,8 +552,7 @@ static void recal_run(uint16_t ppm)
     state_set_recal_message(message);
 }
 
-static esp_err_t fan_clean_run(void)
-{
+static esp_err_t fan_clean_run(void) {
     uint8_t voc_state[SEN66_VOC_STATE_LEN];
     const bool have_voc_state = sen66_get_voc_state(voc_state) == ESP_OK;
 
@@ -599,8 +595,7 @@ static esp_err_t fan_clean_run(void)
     return err;
 }
 
-static void sensor_recover(void)
-{
+static void sensor_recover(void) {
     ESP_LOGW(TAG, "SEN66 has stopped responding; recovering sensor and I2C bus");
 
     state_set_sensor_offline();
@@ -628,8 +623,7 @@ static void sensor_recover(void)
     ESP_LOGI(TAG, "SEN66 recovered; waiting for first sample");
 }
 
-static bool sensor_try_reserve_internal_command(void)
-{
+static bool sensor_try_reserve_internal_command(void) {
     if (xSemaphoreTake(s_state_lock, portMAX_DELAY) != pdTRUE) {
         return false;
     }
@@ -644,10 +638,9 @@ static bool sensor_try_reserve_internal_command(void)
     return allowed;
 }
 
-static void fan_clean_check(void)
-{
+static void fan_clean_check(void) {
     const time_t now = time(NULL);
-    if (now < VALID_EPOCH_MIN || (uint64_t)now > UINT32_MAX) {
+    if (now < VALID_EPOCH_MIN || (uint64_t) now > UINT32_MAX) {
         return;
     }
 
@@ -667,12 +660,12 @@ static void fan_clean_check(void)
         return;
     }
 
-    if ((uint32_t)now < cfg.last_fan_clean) {
+    if ((uint32_t) now < cfg.last_fan_clean) {
         ESP_LOGW(TAG, "System clock is earlier than the stored fan-cleaning time");
         return;
     }
 
-    if ((uint32_t)now - cfg.last_fan_clean < FAN_CLEAN_PERIOD_S) {
+    if ((uint32_t) now - cfg.last_fan_clean < FAN_CLEAN_PERIOD_S) {
         return;
     }
 
@@ -694,8 +687,7 @@ static void fan_clean_check(void)
     state_set_command_pending(false);
 }
 
-static void sensor_command_process(const sensor_cmd_t *command)
-{
+static void sensor_command_process(const sensor_cmd_t *command) {
     if (command == NULL) {
         return;
     }
@@ -759,8 +751,7 @@ static void sensor_command_process(const sensor_cmd_t *command)
 /* Alarm                                                                      */
 /* -------------------------------------------------------------------------- */
 
-static void alarm_check(float co2)
-{
+static void alarm_check(float co2) {
     static bool alarm_triggered;
 
     if (isnan(co2) || !sound_available()) {
@@ -787,28 +778,25 @@ static void alarm_check(float co2)
 /* Sensor task                                                                */
 /* -------------------------------------------------------------------------- */
 
-static void sensor_task(void *arg)
-{
-    (void)arg;
+static void sensor_task(void *arg) {
+    (void) arg;
 
     int64_t next_mqtt_us = 0;
     int64_t next_retry_us = esp_timer_get_time() +
-                            (int64_t)SENSOR_RETRY_S * 1000000LL;
+                            (int64_t) SENSOR_RETRY_S * 1000000LL;
     int64_t next_batt_log_us = 0;
     int64_t next_pmu_poll_us = 0;
     int64_t next_voc_save_us = esp_timer_get_time() +
-                               (int64_t)VOC_SAVE_PERIOD_S * 1000000LL;
+                               (int64_t) VOC_SAVE_PERIOD_S * 1000000LL;
 
     bool on_battery = false;
-    bool mqtt_availability_known = false;
-    bool last_mqtt_available = false;
 
     for (;;) {
         const int64_t now_us = esp_timer_get_time();
 
         /* Poll power state independently of the slower battery log cadence. */
         if (pmu_available() && now_us >= next_pmu_poll_us) {
-            next_pmu_poll_us = now_us + (int64_t)PMU_POLL_PERIOD_S * 1000000LL;
+            next_pmu_poll_us = now_us + (int64_t) PMU_POLL_PERIOD_S * 1000000LL;
 
             pmu_status_t battery;
             if (pmu_read(&battery) == ESP_OK) {
@@ -822,7 +810,7 @@ static void sensor_task(void *arg)
                 }
 
                 if (battery.present && now_us >= next_batt_log_us) {
-                    next_batt_log_us = now_us + (int64_t)BATT_LOG_PERIOD_S * 1000000LL;
+                    next_batt_log_us = now_us + (int64_t) BATT_LOG_PERIOD_S * 1000000LL;
                     ESP_LOGI(TAG, "Battery %d%% (%u mV)%s",
                              battery.percent,
                              battery.millivolts,
@@ -845,27 +833,50 @@ static void sensor_task(void *arg)
             continue;
         }
 
+        // Sample the microphone before the sensor. Microphone capture runs on
+        // its own I2S path and does not depend on the SEN66, so the noise
+        // measurement must be taken even when the sensor is absent or has
+        // failed.
+        float noise_db = NAN;
+        if (mic_available()) {
+            const float dbfs = mic_level_dbfs();
+            if (!isnan(dbfs)) {
+                noise_db = dbfs + (float) s_noise_offset_db;
+            }
+        }
+
+        air_sample_t fresh;
+        air_sample_clear(&fresh);
+
+        bool sensor_reading = false;
+
         if (state.measuring) {
-            air_sample_t fresh;
-            air_sample_clear(&fresh);
-
             const esp_err_t read_err = sen66_read(&fresh);
-            if (read_err == ESP_OK) {
-                if (mic_available()) {
-                    const float dbfs = mic_level_dbfs();
-                    if (!isnan(dbfs)) {
-                        fresh.v[AIR_NOISE] = dbfs + (float)s_noise_offset_db;
-                    }
-                }
 
-                const int64_t read_time_us = esp_timer_get_time();
-                state_set_sample(&fresh, read_time_us);
-                alarm_check(fresh.v[AIR_CO2]);
-                air_history_push(s_hist, &fresh, time(NULL));
+            if (read_err == ESP_OK) {
+                sensor_reading = true;
             } else if (read_err != ESP_ERR_NOT_FINISHED) {
                 ESP_LOGW(TAG, "SEN66 read failed: %s", esp_err_to_name(read_err));
             }
         }
+
+        // Noise travels in the same sample so that the UI, the history and
+        // MQTT all see it, but it comes from an independent subsystem and must
+        // never be mistaken for a sensor reading.
+        fresh.v[AIR_NOISE] = noise_db;
+
+        if (sensor_reading) {
+            const int64_t read_time_us = esp_timer_get_time();
+            state_set_sample(&fresh, read_time_us);
+            alarm_check(fresh.v[AIR_CO2]);
+        } else if (!isnan(noise_db)) {
+            state_set_noise(noise_db);
+        }
+
+        // Advance the history every cycle, including when nothing was
+        // measured, so missing sensor readings show up as gaps instead of
+        // stretching the previous value.
+        air_history_push(s_hist, &fresh, time(NULL));
 
         if (!state_snapshot(&state)) {
             vTaskDelay(pdMS_TO_TICKS(SENSOR_POLL_PERIOD_MS));
@@ -879,36 +890,35 @@ static void sensor_task(void *arg)
                                                     : state.measurement_started_us;
             stalled = freshness_reference > 0 &&
                       (now_us - freshness_reference) >=
-                          (int64_t)SENSOR_DEAD_S * 1000000LL;
+                      (int64_t) SENSOR_DEAD_S * 1000000LL;
         }
 
         if ((!state.sensor_ok || stalled) && now_us >= next_retry_us) {
-            next_retry_us = now_us + (int64_t)SENSOR_RETRY_S * 1000000LL;
+            next_retry_us = now_us + (int64_t) SENSOR_RETRY_S * 1000000LL;
             sensor_recover();
             state_snapshot(&state);
         }
 
-        const int64_t freshness_reference = state.last_read_us;
-        const bool mqtt_available = state.sensor_ok && state.measuring &&
-                                    state.had_reading && freshness_reference > 0 &&
-                                    (now_us - freshness_reference) <
-                                        (int64_t)SENSOR_DEAD_S * 1000000LL;
+        // Sensor freshness only gates the sensor's own maintenance work (VOC
+        // state persistence and the scheduled fan cleaning). It no longer
+        // decides device availability or whether telemetry is published: the
+        // microphone reports noise on its own, and availability belongs to the
+        // MQTT client (connect state plus last will).
+        const bool sensor_fresh =
+                state.sensor_ok && state.measuring && state.had_reading &&
+                state.last_read_us > 0 &&
+                (now_us - state.last_read_us) <
+                (int64_t) SENSOR_DEAD_S * 1000000LL;
 
-        if (!mqtt_availability_known || mqtt_available != last_mqtt_available) {
-            ha_mqtt_set_available(mqtt_available);
-            last_mqtt_available = mqtt_available;
-            mqtt_availability_known = true;
-        }
-
-        if (mqtt_available && now_us >= next_voc_save_us) {
-            next_voc_save_us = now_us + (int64_t)VOC_SAVE_PERIOD_S * 1000000LL;
+        if (sensor_fresh && now_us >= next_voc_save_us) {
+            next_voc_save_us = now_us + (int64_t) VOC_SAVE_PERIOD_S * 1000000LL;
             voc_state_save();
             fan_clean_check();
         }
 
-        if (mqtt_available && now_us >= next_mqtt_us) {
+        if (now_us >= next_mqtt_us) {
             const uint32_t period_s = on_battery ? BATT_MQTT_PERIOD_S : MQTT_PERIOD_S;
-            next_mqtt_us = now_us + (int64_t)period_s * 1000000LL;
+            next_mqtt_us = now_us + (int64_t) period_s * 1000000LL;
 
             air_sample_t sample;
             if (state_snapshot(&state)) {
@@ -925,8 +935,7 @@ static void sensor_task(void *arg)
 /* Web and UI callbacks                                                       */
 /* -------------------------------------------------------------------------- */
 
-static void get_sample_for_web(air_sample_t *out)
-{
+static void get_sample_for_web(air_sample_t *out) {
     if (out == NULL) {
         return;
     }
@@ -938,14 +947,16 @@ static void get_sample_for_web(air_sample_t *out)
     }
 
     *out = state.sample;
-    if (out->valid && state.last_read_us > 0) {
+
+    // The age refers to how old the sensor reading is, which stays meaningful
+    // even when the sample only carries a fresh noise measurement.
+    if (state.last_read_us > 0) {
         const int64_t age_us = esp_timer_get_time() - state.last_read_us;
-        out->age_s = age_us > 0 ? (uint32_t)(age_us / 1000000LL) : 0U;
+        out->age_s = age_us > 0 ? (uint32_t) (age_us / 1000000LL) : 0U;
     }
 }
 
-static void status_message(char *buffer, size_t length)
-{
+static void status_message(char *buffer, size_t length) {
     if (buffer == NULL || length == 0U) {
         return;
     }
@@ -957,8 +968,8 @@ static void status_message(char *buffer, size_t length)
     }
 
     const uint32_t age_s = state.last_read_us > 0
-                               ? (uint32_t)((esp_timer_get_time() - state.last_read_us) /
-                                            1000000LL)
+                               ? (uint32_t) ((esp_timer_get_time() - state.last_read_us) /
+                                             1000000LL)
                                : UINT32_MAX;
 
     if (!state.sensor_ok) {
@@ -976,9 +987,8 @@ static void status_message(char *buffer, size_t length)
     }
 }
 
-static void ui_timer_cb(lv_timer_t *timer)
-{
-    (void)timer;
+static void ui_timer_cb(lv_timer_t *timer) {
+    (void) timer;
 
     app_state_t state;
     if (!state_snapshot(&state)) {
@@ -1028,8 +1038,7 @@ static void ui_timer_cb(lv_timer_t *timer)
 /* Application startup                                                        */
 /* -------------------------------------------------------------------------- */
 
-void app_main(void)
-{
+void app_main(void) {
     ESP_LOGI(TAG, "%s v%s", APP_NAME, APP_VERSION);
 
     esp_err_t settings_err = settings_load();
@@ -1066,16 +1075,42 @@ void app_main(void)
     ESP_ERROR_CHECK(s_hist != NULL ? ESP_OK : ESP_ERR_NO_MEM);
     air_history_init(s_hist, 60);
 
-    ESP_ERROR_CHECK(rtc_pcf85063_init(display_i2c_bus()));
+    // The RTC is an optional peripheral: clock_from_rtc() and clock_to_rtc()
+    // already tolerate its absence, and SNTP provides the time instead. A
+    // missing or broken RTC must not take down the display, the sensor, the
+    // microphone or the network.
+    const esp_err_t rtc_err = rtc_pcf85063_init(display_i2c_bus());
+
+    if (rtc_err != ESP_OK) {
+        ESP_LOGW(TAG, "RTC unavailable (%s); time will come from NTP only",
+                 esp_err_to_name(rtc_err));
+    }
+
     pmu_init(display_i2c_bus()); // The device can operate without the PMU.
     pmu_set_charge_current(500);
 
-    if (sound_init(display_i2c_bus()) == ESP_OK) {
-        sound_set_volume(cfg.alarm_volume);
-        // The microphone uses the RX channel initialized by sound_init().
-        mic_init(display_i2c_bus());
+    // Audio has two independent stages. The shared I2S clock core feeds both
+    // the ES8311 speaker and the ES7210 microphones, but the microphone does
+    // not need the ES8311 at all: when the output codec fails, the clock core
+    // is kept running and the noise measurement still works.
+    const esp_err_t sound_err = sound_init(display_i2c_bus());
+
+    if (sound_err != ESP_OK) {
+        ESP_LOGW(TAG, "Audio output unavailable (%s); audible alarm disabled",
+                 esp_err_to_name(sound_err));
+    }
+
+    sound_set_volume(cfg.alarm_volume);
+
+    if (sound_clocks_ready()) {
+        const esp_err_t mic_err = mic_init(display_i2c_bus());
+
+        if (mic_err != ESP_OK) {
+            ESP_LOGW(TAG, "Microphone unavailable (%s); noise measurement disabled",
+                     esp_err_to_name(mic_err));
+        }
     } else {
-        ESP_LOGW(TAG, "Audio initialization failed; microphone and audible alarm disabled");
+        ESP_LOGW(TAG, "Shared I2S clocks unavailable; noise measurement disabled");
     }
 
     clock_from_rtc();
@@ -1115,7 +1150,7 @@ void app_main(void)
     };
 
     lvgl_port_lock(0);
-    ui_init(s_hist, &ui_cfg, display_set_brightness);
+    ui_init(s_hist, &ui_cfg, display_set_brightness, display_set_sleep);
     if (lv_timer_create(ui_timer_cb, 1000, NULL) == NULL) {
         ESP_LOGE(TAG, "Unable to create UI timer");
     }
@@ -1132,6 +1167,12 @@ void app_main(void)
     ESP_ERROR_CHECK(webcfg_start(get_sample_for_web));
 
     ha_mqtt_start();
+
+    // Availability describes the device, not one of its sensors: it goes
+    // online once the firmware is up and is taken offline by the MQTT last
+    // will (or by an explicit stop). A failed SEN66 no longer marks the whole
+    // device unavailable while the microphone and the rest keep working.
+    ha_mqtt_set_available(true);
 
     if (pmu_available()) {
         pmu_status_t battery;

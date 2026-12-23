@@ -1,31 +1,32 @@
-# El broker MQTT
+# The MQTT broker
 
-El aparato no habla directamente con Home Assistant ni con HomeKit: publica
-por MQTT y son ellos los que escuchan. Asi que **hace falta un broker**, y es
-el mismo paso tanto si luego vas a [Home Assistant](../README.md#home-assistant)
-como si vas a [Homebridge](HOMEBRIDGE.md). Si ya tienes uno, saltate el punto 1.
+The device does not talk directly to Home Assistant or HomeKit: it publishes
+over MQTT and they are the ones listening. So **you need a broker**, and it is
+the same step whether you are later going to
+[Home Assistant](../README.md#home-assistant) or to [Homebridge](HOMEBRIDGE.md).
+If you already have one, skip step 1.
 
-## 1. Instalar Mosquitto
+## 1. Installing Mosquitto
 
-### Si Home Assistant corre como HAOS o supervisado
+### If Home Assistant runs as HAOS or supervised
 
-Ajustes > Complementos > Tienda, instalar **Mosquitto broker** y arrancarlo.
-Crea el usuario desde Ajustes > Personas > Usuarios y usalo en el punto 3;
-el complemento acepta las credenciales de HA. Con eso ya esta: HA detecta su
-propio broker y te ofrece configurar la integracion MQTT sola.
+Settings > Add-ons > Store, install **Mosquitto broker** and start it.
+Create the user from Settings > People > Users and use it in step 3;
+the add-on accepts the HA credentials. That is all: HA detects its own broker
+and offers to configure the MQTT integration by itself.
 
-### Si es una Debian pelada (DietPi, Raspberry Pi OS, un contenedor)
+### If it is a bare Debian (DietPi, Raspberry Pi OS, a container)
 
-`dietpi-software` NO lo trae en su catalogo (comprobado en DietPi 10.6): va
-por apt.
+`dietpi-software` does NOT include it in its catalogue (checked on DietPi 10.6):
+it goes through apt.
 
 ```bash
 apt-get install -y mosquitto mosquitto-clients
 ```
 
-Mosquitto 2.x de fabrica **solo escucha en localhost y rechaza conexiones
-anonimas**. Recien instalado el monitor no conecta y no dice por que, asi que
-hay que abrirlo:
+Mosquitto 2.x from the factory **listens only on localhost and rejects
+anonymous connections**. Freshly installed the monitor does not connect and
+does not say why, so it has to be opened up:
 
 ```bash
 cat > /etc/mosquitto/conf.d/local.conf <<'EOF'
@@ -39,108 +40,112 @@ chmod 0600 /etc/mosquitto/passwd
 systemctl restart mosquitto
 ```
 
-Dos piedras con las que se tropieza seguro:
+Two stones you are sure to trip over:
 
-- **No repetir `persistence` ni `persistence_location`** en `conf.d`: ya
-  vienen en el `mosquitto.conf` del paquete de Debian y el servicio se niega
-  a arrancar con `Duplicate persistence_location value`.
-- **El fichero de contrasenas debe ser `mosquitto:mosquitto` y 0600.** Con
-  `root:root` el broker sale con estado 13 (permiso denegado). Confunde que
-  `mosquitto_passwd`, corriendo como root, avise justo de lo contrario: el
-  que manda es el broker, que corre como `mosquitto`.
+- **Do not repeat `persistence` or `persistence_location`** in `conf.d`: they
+  already come in the `mosquitto.conf` of the Debian package and the service
+  refuses to start with `Duplicate persistence_location value`.
+- **The password file must belong to `mosquitto:mosquitto` and be 0600.** With
+  `root:root` the broker exits with status 13 (permission denied). It is
+  confusing that `mosquitto_passwd`, running as root, warns you of just the
+  opposite: the one in charge is the broker, which runs as `mosquitto`.
 
-Comprobar que arranco de verdad, que el `restart` no se queja aunque falle:
+Check that it really started, because `restart` does not complain even when it
+fails:
 
 ```bash
 systemctl is-active mosquitto && ss -lntp | grep 1883
 ```
 
-## 2. Decidir el prefijo de descubrimiento
+## 2. Deciding the discovery prefix
 
-En el panel del aparato, el campo **prefijo MQTT** decide si se anuncia solo:
+In the device panel, the **MQTT prefix** field decides whether it announces
+itself:
 
-| Valor                         | Efecto                                                                      |
-|-------------------------------|-----------------------------------------------------------------------------|
-| `homeassistant` (por defecto) | Publica el autodescubrimiento y HA crea el aparato con sus 11 entidades     |
-| vacio                         | No publica descubrimiento. Es lo que quieres **si usas Homebridge** y no HA |
+| Value                     | Effect                                                                  |
+|---------------------------|-------------------------------------------------------------------------|
+| `homeassistant` (default) | Publishes auto-discovery and HA creates the device with its 11 entities |
+| empty                     | Publishes no discovery. Use this **if you use Homebridge** and not HA   |
 
-Dejarlo vacio con Homebridge no es cosmetico: si no, quedan once mensajes
-retenidos de configuracion en el broker que nadie consume.
+Leaving it empty with Homebridge is not cosmetic: otherwise eleven retained
+configuration messages stay in the broker that nobody consumes.
 
-## 3. Apuntar el aparato al broker
+## 3. Pointing the device at the broker
 
-En su panel web (la IP que muestra la pantalla), en Red y MQTT:
+In its web panel (the IP shown on the screen), under Network and MQTT:
 
-- **URI**: `mqtt://IP-DEL-BROKER:1883`
-- **Usuario** y **contrasena**: los del punto 1
-- **Prefijo**: segun la tabla de arriba
+- **URI**: `mqtt://BROKER_IP:1883`
+- **Username** and **password**: the ones from step 1
+- **Prefix**: according to the table above
 
-Al guardar se reinicia y conecta. La pantalla muestra el estado de red dentro
-del anillo.
+Saving restarts it and it connects. The screen shows the network status inside
+the ring.
 
-## 4. Comprobar que publica
+## 4. Checking that it publishes
 
-Desde la maquina del broker, antes de tocar HA o Homebridge. El estado va
-retenido, asi que debe llegar **al instante**; si tarda, es que no publica:
+From the broker machine, before touching HA or Homebridge. The state is
+retained, so it must arrive **instantly**; if it takes a while, it is not
+publishing:
 
 ```bash
-mosquitto_sub -h localhost -u monitor -P 'TU-CONTRASENA' -t '#' -v -C 5
+mosquitto_sub -h localhost -u monitor -P 'YOUR_PASSWORD' -t '#' -v -C 5
 ```
 
-Con `#` sale todo lo que haya en el broker; los dos que importan son estos,
-con `sen66-xxxxxx` derivado de la MAC (los seis ultimos digitos, los mismos
-del nombre del portal `SEN66-XXXXXX`):
+With `#` everything there is in the broker comes out; the two that matter are
+these, with `sen66-xxxxxx` derived from the MAC (the last six digits, the same
+ones as the portal name `SEN66-XXXXXX`):
 
 ```
 sen66-8625d4/status  online
 sen66-8625d4/state   {"pm1":2.8,"pm25":3.4,...,"co2":563,"level":"good","rssi":-66}
 ```
 
-- `state`: un JSON cada 10 s con las nueve magnitudes, el nivel global y la
-  cobertura WiFi.
-- `status`: `online` / `offline`, con *last will*. Es lo que hace que si el
-  aparato se cae, HA lo marque como no disponible en vez de dejar el ultimo
-  valor congelado haciendose pasar por actual.
+- `state`: a JSON every 10 s with the nine metrics, the overall level and the
+  WiFi coverage.
+- `status`: `online` / `offline`, with *last will*. It is what makes HA mark the
+  device as unavailable if it goes down instead of leaving the last value frozen
+  pretending to be current.
 
-Ojo si quieres filtrar por tema en vez de escucharlo todo: el comodin `+` de
-MQTT ocupa **un nivel entero**, asi que `sen66-+/state` no casa con nada. O
-pones el identificador completo, `sen66-8625d4/#`, o escuchas `#`.
+Careful if you want to filter by topic instead of listening to everything:
+MQTT's `+` wildcard occupies **a whole level**, so `sen66-+/state` matches
+nothing. Either you use the full identifier, `sen66-8625d4/#`, or you listen to
+`#`.
 
-El campo `level` es un **identificador estable en ingles** (`good`, `fair`,
-`moderate`, `poor`, `bad`) que no cambia con el idioma de la pantalla, para
-que las automatizaciones no se rompan al cambiarlo.
+The `level` field is a **stable English identifier** (`good`, `fair`,
+`moderate`, `poor`, `bad`) that does not change with the screen language, so
+that automations do not break when you change it.
 
-Para ver el descubrimiento, si lo tienes activado:
+To see the discovery, if you have it enabled:
 
 ```bash
-mosquitto_sub -h localhost -u monitor -P 'TU-CONTRASENA' -t 'homeassistant/#' -v -C 11
+mosquitto_sub -h localhost -u monitor -P 'YOUR_PASSWORD' -t 'homeassistant/#' -v -C 11
 ```
 
-## Si no conecta
+## If it does not connect
 
-| Sintoma                                                     | Causa habitual                                                     |
-|-------------------------------------------------------------|--------------------------------------------------------------------|
-| El aparato dice que no conecta y el broker no registra nada | Mosquitto sigue solo en localhost: falta el `listener` del punto 1 |
-| El log del broker dice `Connection refused: not authorised` | Usuario o contrasena mal, o falta `password_file`                  |
-| Conecta y se cae cada pocos segundos                        | Dos clientes con el mismo *client id*: se echan mutuamente         |
-| HA no crea el aparato                                       | Prefijo vacio, o la integracion MQTT no esta anadida en HA         |
-| Los valores se quedan clavados                              | Mira `status`: si pone `offline`, el que se cayo es el aparato     |
+| Symptom                                                         | Usual cause                                                                  |
+|-----------------------------------------------------------------|------------------------------------------------------------------------------|
+| The device says it does not connect and the broker logs nothing | Mosquitto is still on localhost only: the `listener` from step 1 is missing  |
+| The broker log says `Connection refused: not authorised`        | Wrong username or password, or a missing `password_file`                     |
+| It connects and drops every few seconds                         | Two clients with the same *client id*: they throw each other out             |
+| HA does not create the device                                   | Empty prefix, or the MQTT integration is not added in HA                     |
+| The values stay stuck                                           | Look at `status`: if it says `offline`, the one that went down is the device |
 
-Para ver que pasa en el broker:
+To see what is happening in the broker:
 
 ```bash
 journalctl -u mosquitto -n 50 --no-pager
 ```
 
-## Borrar el descubrimiento retenido
+## Deleting the retained discovery
 
-Si cambias de prefijo o retiras el aparato, los mensajes de configuracion
-siguen en el broker porque van retenidos, y HA seguira resucitando el aparato
-fantasma. Se limpian publicando vacio en cada tema:
+If you change prefix or remove the device, the configuration messages stay in
+the broker because they are retained, and HA will go on resurrecting the ghost
+device. They are cleaned by publishing empty to each topic:
 
 ```bash
 for k in pm1 pm25 pm4 pm10 temperature humidity voc nox co2 level rssi; do
-  mosquitto_pub -h localhost -u monitor -P 'TU-CONTRASENA' -r -n \
+  mosquitto_pub -h localhost -u monitor -P 'YOUR_PASSWORD' -r -n \
     -t "homeassistant/sensor/sen66-xxxxxx/$k/config"
 done
 ```

@@ -1,4 +1,3 @@
-
 #include "settings.h"
 
 #include <ctype.h>
@@ -51,8 +50,7 @@ static portMUX_TYPE s_mutex_guard = portMUX_INITIALIZER_UNLOCKED;
 static SemaphoreHandle_t s_mutex;
 
 
-static SemaphoreHandle_t settings_mutex_get(void)
-{
+static SemaphoreHandle_t settings_mutex_get(void) {
     SemaphoreHandle_t mutex;
 
     portENTER_CRITICAL(&s_mutex_guard);
@@ -87,8 +85,7 @@ static SemaphoreHandle_t settings_mutex_get(void)
 }
 
 
-static esp_err_t settings_lock(void)
-{
+static esp_err_t settings_lock(void) {
     SemaphoreHandle_t mutex = settings_mutex_get();
 
     if (mutex == NULL) {
@@ -103,8 +100,7 @@ static esp_err_t settings_lock(void)
 }
 
 
-static void settings_unlock(void)
-{
+static void settings_unlock(void) {
     SemaphoreHandle_t mutex = settings_mutex_get();
 
     if (mutex != NULL) {
@@ -144,8 +140,7 @@ static bool parse_uint(
     unsigned max_digits,
     unsigned min_value,
     unsigned max_value,
-    unsigned *out)
-{
+    unsigned *out) {
     if (p == NULL || *p == NULL || out == NULL || min_digits == 0U ||
         max_digits < min_digits) {
         return false;
@@ -156,7 +151,7 @@ static bool parse_uint(
     unsigned digits = 0U;
 
     while (digits < max_digits && *s >= '0' && *s <= '9') {
-        value = value * 10U + (unsigned)(*s - '0');
+        value = value * 10U + (unsigned) (*s - '0');
         s++;
         digits++;
     }
@@ -175,8 +170,7 @@ static bool parse_uint(
 }
 
 
-static bool parse_tz_name(const char **p)
-{
+static bool parse_tz_name(const char **p) {
     if (p == NULL || *p == NULL) {
         return false;
     }
@@ -198,8 +192,7 @@ static bool parse_tz_name(const char **p)
 }
 
 
-static bool parse_tz_offset(const char **p)
-{
+static bool parse_tz_offset(const char **p) {
     if (p == NULL || *p == NULL) {
         return false;
     }
@@ -214,7 +207,7 @@ static bool parse_tz_offset(const char **p)
     if (!parse_uint(&s, 1U, 2U, 0U, 24U, &hour)) {
         return false;
     }
-    (void)hour;
+    (void) hour;
 
     if (*s == ':') {
         s++;
@@ -223,7 +216,7 @@ static bool parse_tz_offset(const char **p)
         if (!parse_uint(&s, 2U, 2U, 0U, 59U, &minute)) {
             return false;
         }
-        (void)minute;
+        (void) minute;
 
         if (*s == ':') {
             s++;
@@ -232,7 +225,7 @@ static bool parse_tz_offset(const char **p)
             if (!parse_uint(&s, 2U, 2U, 0U, 59U, &second)) {
                 return false;
             }
-            (void)second;
+            (void) second;
         }
     }
 
@@ -241,8 +234,7 @@ static bool parse_tz_offset(const char **p)
 }
 
 
-static bool parse_tz_time(const char **p)
-{
+static bool parse_tz_time(const char **p) {
     if (p == NULL || *p == NULL) {
         return false;
     }
@@ -257,7 +249,7 @@ static bool parse_tz_time(const char **p)
     if (!parse_uint(&s, 1U, 2U, 0U, 24U, &hour)) {
         return false;
     }
-    (void)hour;
+    (void) hour;
 
     if (*s == ':') {
         s++;
@@ -266,7 +258,7 @@ static bool parse_tz_time(const char **p)
         if (!parse_uint(&s, 2U, 2U, 0U, 59U, &minute)) {
             return false;
         }
-        (void)minute;
+        (void) minute;
 
         if (*s == ':') {
             s++;
@@ -275,7 +267,7 @@ static bool parse_tz_time(const char **p)
             if (!parse_uint(&s, 2U, 2U, 0U, 59U, &second)) {
                 return false;
             }
-            (void)second;
+            (void) second;
         }
     }
 
@@ -284,8 +276,7 @@ static bool parse_tz_time(const char **p)
 }
 
 
-static bool parse_tz_rule(const char **p)
-{
+static bool parse_tz_rule(const char **p) {
     if (p == NULL || *p == NULL) {
         return false;
     }
@@ -333,13 +324,12 @@ static bool parse_tz_rule(const char **p)
 }
 
 
-static bool timezone_valid(const char *tz)
-{
+static bool timezone_valid(const char *tz) {
     if (tz == NULL || tz[0] == '\0') {
         return false;
     }
 
-    for (const unsigned char *p = (const unsigned char *)tz; *p != '\0'; p++) {
+    for (const unsigned char *p = (const unsigned char *) tz; *p != '\0'; p++) {
         if (*p < 0x20U || *p > 0x7EU) {
             return false;
         }
@@ -393,14 +383,12 @@ static bool timezone_valid(const char *tz)
 }
 
 
-bool settings_timezone_valid(const char *tz)
-{
+bool settings_timezone_valid(const char *tz) {
     return timezone_valid(tz);
 }
 
 
-esp_err_t settings_apply_timezone(const char *tz)
-{
+esp_err_t settings_apply_timezone(const char *tz) {
     if (!timezone_valid(tz)) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -414,8 +402,7 @@ esp_err_t settings_apply_timezone(const char *tz)
 }
 
 
-static void settings_ensure_defaults_locked(void)
-{
+static void settings_ensure_defaults_locked(void) {
     if (!s_cfg_initialized) {
         settings_defaults(&s_cfg);
         s_cfg_initialized = true;
@@ -428,8 +415,7 @@ static void settings_ensure_defaults_locked(void)
  *
  * Intentionally does not erase NVS automatically.
  */
-static esp_err_t settings_nvs_init_locked(void)
-{
+static esp_err_t settings_nvs_init_locked(void) {
     if (s_nvs_ready) {
         return ESP_OK;
     }
@@ -464,14 +450,13 @@ static esp_err_t settings_nvs_init_locked(void)
 }
 
 
-static bool string_has_control_chars(const char *str)
-{
+static bool string_has_control_chars(const char *str) {
     if (str == NULL) {
         return true;
     }
 
     for (size_t i = 0U; str[i] != '\0'; i++) {
-        unsigned char c = (unsigned char)str[i];
+        unsigned char c = (unsigned char) str[i];
 
         if (c < 0x20U || c == 0x7FU) {
             return true;
@@ -482,14 +467,13 @@ static bool string_has_control_chars(const char *str)
 }
 
 
-static bool mqtt_prefix_valid(const char *prefix)
-{
+static bool mqtt_prefix_valid(const char *prefix) {
     if (prefix == NULL || prefix[0] == '\0') {
         return false;
     }
 
     for (size_t i = 0U; prefix[i] != '\0'; i++) {
-        unsigned char c = (unsigned char)prefix[i];
+        unsigned char c = (unsigned char) prefix[i];
 
         /*
          * MQTT wildcards are not valid in a topic name
@@ -508,8 +492,7 @@ static bool mqtt_prefix_valid(const char *prefix)
 }
 
 
-static bool language_valid(const char *lang)
-{
+static bool language_valid(const char *lang) {
     if (lang == NULL || lang[0] == '\0') {
         return false;
     }
@@ -521,7 +504,7 @@ static bool language_valid(const char *lang)
     }
 
     for (size_t i = 0U; i < len; i++) {
-        unsigned char c = (unsigned char)lang[i];
+        unsigned char c = (unsigned char) lang[i];
 
         if (!isalnum(c) && c != '-') {
             return false;
@@ -538,8 +521,7 @@ static bool language_valid(const char *lang)
  * This function never accesses global state and must be called
  * with a writable settings structure.
  */
-static void settings_sanitize(settings_t *s)
-{
+static void settings_sanitize(settings_t *s) {
     if (s == NULL) {
         return;
     }
@@ -639,7 +621,6 @@ static void settings_sanitize(settings_t *s)
         s->alarm_co2_ppm > 10000U ||
         s->alarm_clear_ppm < 400U ||
         s->alarm_clear_ppm >= s->alarm_co2_ppm) {
-
         s->alarm_co2_ppm = 1200U;
         s->alarm_clear_ppm = 1000U;
     }
@@ -662,8 +643,7 @@ static void settings_sanitize(settings_t *s)
 /* Defaults                                                                   */
 /* -------------------------------------------------------------------------- */
 
-void settings_defaults(settings_t *s)
-{
+void settings_defaults(settings_t *s) {
     if (s == NULL) {
         return;
     }
@@ -725,8 +705,7 @@ void settings_defaults(settings_t *s)
 /* Load                                                                       */
 /* -------------------------------------------------------------------------- */
 
-esp_err_t settings_load(void)
-{
+esp_err_t settings_load(void) {
     esp_err_t err = settings_lock();
 
     if (err != ESP_OK) {
@@ -904,8 +883,7 @@ esp_err_t settings_load(void)
 /* Save                                                                       */
 /* -------------------------------------------------------------------------- */
 
-esp_err_t settings_save(void)
-{
+esp_err_t settings_save(void) {
     esp_err_t err = settings_lock();
 
     if (err != ESP_OK) {
@@ -985,8 +963,7 @@ esp_err_t settings_save(void)
 /* Access                                                                     */
 /* -------------------------------------------------------------------------- */
 
-settings_t *settings_get(void)
-{
+settings_t *settings_get(void) {
     if (settings_lock() != ESP_OK) {
         return &s_cfg;
     }
@@ -1003,8 +980,7 @@ settings_t *settings_get(void)
 }
 
 
-esp_err_t settings_snapshot(settings_t *out)
-{
+esp_err_t settings_snapshot(settings_t *out) {
     if (out == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -1025,8 +1001,7 @@ esp_err_t settings_snapshot(settings_t *out)
 }
 
 
-esp_err_t settings_set(const settings_t *settings)
-{
+esp_err_t settings_set(const settings_t *settings) {
     if (settings == NULL) {
         return ESP_ERR_INVALID_ARG;
     }

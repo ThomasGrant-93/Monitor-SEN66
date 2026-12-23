@@ -1,6 +1,6 @@
-
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "driver/i2c_master.h"
@@ -8,36 +8,57 @@
 #include "lvgl.h"
 
 /**
- * @brief Инициализирует AMOLED CO5300, сенсор CST9217 и LVGL port.
+ * @brief Initialize the AMOLED CO5300, the CST9217 touch controller and the
+ *        LVGL port.
  *
- * Идемпотентная функция: повторный вызов после успешной инициализации
- * возвращает ESP_OK.
+ * Idempotent: calling it again after a successful initialization returns
+ * ESP_OK.
  *
- * При ошибке выполняется откат созданных ресурсов.
+ * On error the created resources are rolled back.
  */
 esp_err_t display_init(void);
 
 /**
- * @brief Возвращает LVGL display handle.
+ * @brief Return the LVGL display handle.
  *
- * Возвращает NULL до успешной инициализации.
+ * Returns NULL until initialization has succeeded.
  */
 lv_display_t *display_get(void);
 
 /**
- * @brief Возвращает общую I2C-шину платы.
+ * @brief Return the board's shared I2C bus.
  *
- * Используется RTC, IMU, PMU и аудиокодеком.
- * SEN66 подключён к отдельной шине.
+ * Used by the RTC, IMU, PMU and audio codec.
+ * The SEN66 is attached to a separate bus.
  *
- * Шина принадлежит display-модулю и существует до выключения устройства.
+ * The bus is owned by the display module and lives until the device is
+ * powered off.
  */
 i2c_master_bus_handle_t display_i2c_bus(void);
 
 /**
- * @brief Управляет яркостью AMOLED.
+ * @brief Control the AMOLED brightness.
  *
- * level == 0 полностью выключает вывод изображения.
- * level > 0 включает дисплей и устанавливает яркость командой 0x51.
+ * level == 0 fully turns off the image output (DCS Display OFF).
+ * level > 0 brings the panel out of sleep, turns the display on and sets the
+ * brightness with command 0x51.
+ *
+ * Calling it with a non-zero level on a sleeping panel performs Sleep OUT +
+ * delay + Display ON by itself, so a separate "wake up" is not needed.
  */
 void display_set_brightness(uint8_t level);
+
+/**
+ * @brief Put the panel into the deepest safe sleep state.
+ *
+ * sleep == true: DCS Display OFF (0x28), then DCS Sleep IN (0x10).
+ * The panel stops outputting an image and its controller goes to sleep.
+ * The panel's own power is NOT removed: this is a state deeper than DISPOFF,
+ * but it is not the same as switching off the rail on the AXP2101.
+ *
+ * sleep == false: DCS Sleep OUT (0x11), delay and Display ON.
+ *
+ * The GRAM contents are not considered valid after sleep: the caller must
+ * redraw the whole screen.
+ */
+void display_set_sleep(bool sleep);

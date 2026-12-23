@@ -1,4 +1,3 @@
-
 #include "net.h"
 #include "settings.h"
 
@@ -68,8 +67,7 @@ static void handle_sta_disconnected(
 // State
 // -----------------------------------------------------------------------------
 
-static void state_set(net_state_t state, bool has_ip, const char *ip)
-{
+static void state_set(net_state_t state, bool has_ip, const char *ip) {
     portENTER_CRITICAL(&s_state_mux);
 
     s_state = state;
@@ -84,69 +82,61 @@ static void state_set(net_state_t state, bool has_ip, const char *ip)
     portEXIT_CRITICAL(&s_state_mux);
 }
 
-static void state_set_only(net_state_t state)
-{
+static void state_set_only(net_state_t state) {
     portENTER_CRITICAL(&s_state_mux);
     s_state = state;
     portEXIT_CRITICAL(&s_state_mux);
 }
 
-static void state_set_wifi_started(bool started)
-{
+static void state_set_wifi_started(bool started) {
     portENTER_CRITICAL(&s_state_mux);
     s_wifi_started = started;
     portEXIT_CRITICAL(&s_state_mux);
 }
 
-static bool state_wifi_started(void)
-{
+static bool state_wifi_started(void) {
     portENTER_CRITICAL(&s_state_mux);
     const bool value = s_wifi_started;
     portEXIT_CRITICAL(&s_state_mux);
     return value;
 }
 
-static bool state_has_ip(void)
-{
+static bool state_has_ip(void) {
     portENTER_CRITICAL(&s_state_mux);
     const bool value = s_sta_has_ip;
     portEXIT_CRITICAL(&s_state_mux);
     return value;
 }
 
-static bool state_has_credentials(void)
-{
+static bool state_has_credentials(void) {
     portENTER_CRITICAL(&s_state_mux);
     const bool value = s_has_credentials;
     portEXIT_CRITICAL(&s_state_mux);
     return value;
 }
 
-static bool state_portal_up(void)
-{
+static bool state_portal_up(void) {
     portENTER_CRITICAL(&s_state_mux);
     const bool value = s_portal_up;
     portEXIT_CRITICAL(&s_state_mux);
     return value;
 }
 
-static void state_set_portal(bool up)
-{
+static void state_set_portal(bool up) {
     portENTER_CRITICAL(&s_state_mux);
 
     s_portal_up = up;
 
     if (!s_sta_has_ip) {
         s_state = up
-            ? NET_PORTAL
-            : (s_has_credentials ? NET_CONNECTING : NET_IDLE);
+                      ? NET_PORTAL
+                      : (s_has_credentials ? NET_CONNECTING : NET_IDLE);
     }
 
     portEXIT_CRITICAL(&s_state_mux);
 }
 
-static unsigned int state_fail_increment(void)
-{
+static unsigned int state_fail_increment(void) {
     portENTER_CRITICAL(&s_state_mux);
 
     if (s_fails < RETRY_MAX_STEP) {
@@ -159,30 +149,26 @@ static unsigned int state_fail_increment(void)
     return result;
 }
 
-static unsigned int state_fail_count(void)
-{
+static unsigned int state_fail_count(void) {
     portENTER_CRITICAL(&s_state_mux);
     const unsigned int result = s_fails;
     portEXIT_CRITICAL(&s_state_mux);
     return result;
 }
 
-static void state_fail_reset(void)
-{
+static void state_fail_reset(void) {
     portENTER_CRITICAL(&s_state_mux);
     s_fails = 0;
     portEXIT_CRITICAL(&s_state_mux);
 }
 
-static void state_set_power_save(bool enabled)
-{
+static void state_set_power_save(bool enabled) {
     portENTER_CRITICAL(&s_state_mux);
     s_power_save_enabled = enabled;
     portEXIT_CRITICAL(&s_state_mux);
 }
 
-static bool state_power_save(void)
-{
+static bool state_power_save(void) {
     portENTER_CRITICAL(&s_state_mux);
     const bool value = s_power_save_enabled;
     portEXIT_CRITICAL(&s_state_mux);
@@ -193,8 +179,7 @@ static bool state_power_save(void)
 // Retry timer
 // -----------------------------------------------------------------------------
 
-static void retry_timer_stop(void)
-{
+static void retry_timer_stop(void) {
     if (s_retry_timer == NULL) {
         return;
     }
@@ -207,8 +192,7 @@ static void retry_timer_stop(void)
     }
 }
 
-static uint32_t retry_delay_ms(void)
-{
+static uint32_t retry_delay_ms(void) {
     unsigned int step = state_fail_count();
 
     if (step == 0) {
@@ -222,8 +206,7 @@ static uint32_t retry_delay_ms(void)
     return RETRY_BASE_MS * step;
 }
 
-static void retry_timer_start(void)
-{
+static void retry_timer_start(void) {
     if (s_retry_timer == NULL) {
         ESP_LOGE(TAG, "Retry timer is not initialized");
         return;
@@ -235,7 +218,7 @@ static void retry_timer_start(void)
 
     const esp_err_t err = esp_timer_start_once(
         s_retry_timer,
-        (uint64_t)delay_ms * 1000ULL
+        (uint64_t) delay_ms * 1000ULL
     );
 
     if (err != ESP_OK) {
@@ -251,8 +234,7 @@ static void retry_timer_start(void)
 // Wi-Fi power management
 // -----------------------------------------------------------------------------
 
-static void apply_power_save(void)
-{
+static void apply_power_save(void) {
     wifi_mode_t mode;
 
     esp_err_t err = esp_wifi_get_mode(&mode);
@@ -287,8 +269,7 @@ static void apply_power_save(void)
 // Access point
 // -----------------------------------------------------------------------------
 
-static esp_err_t build_ap_config(wifi_config_t *config)
-{
+static esp_err_t build_ap_config(wifi_config_t *config) {
     if (config == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -306,21 +287,20 @@ static esp_err_t build_ap_config(wifi_config_t *config)
 
     memcpy(config->ap.ssid, s_ap_ssid, ssid_len);
 
-    config->ap.ssid_len = (uint8_t)ssid_len;
+    config->ap.ssid_len = (uint8_t) ssid_len;
     config->ap.channel = WIFI_AP_CHANNEL;
     config->ap.max_connection = WIFI_AP_MAX_CONNECTIONS;
 
     /*
-     * Открытая сеть сохранена для совместимости с текущим процессом
-     * первоначальной настройки устройства.
+     * The open network is kept for compatibility with the current device
+     * provisioning process.
      */
     config->ap.authmode = WIFI_AUTH_OPEN;
 
     return ESP_OK;
 }
 
-static esp_err_t start_portal(void)
-{
+static esp_err_t start_portal(void) {
     if (state_portal_up()) {
         return ESP_OK;
     }
@@ -356,11 +336,12 @@ static esp_err_t start_portal(void)
     const bool has_credentials = state_has_credentials();
 
     const wifi_mode_t target_mode = has_credentials
-        ? WIFI_MODE_APSTA
-        : WIFI_MODE_AP;
+                                        ? WIFI_MODE_APSTA
+                                        : WIFI_MODE_AP;
 
     /*
-     * Если STA уже работает, включаем APSTA без повторного esp_wifi_start().
+     * If STA is already running, enable APSTA without a second
+     * esp_wifi_start().
      */
     if (current_mode != target_mode) {
         err = esp_wifi_set_mode(target_mode);
@@ -412,8 +393,7 @@ static esp_err_t start_portal(void)
     return ESP_OK;
 }
 
-static esp_err_t stop_portal(void)
-{
+static esp_err_t stop_portal(void) {
     if (!state_portal_up()) {
         return ESP_OK;
     }
@@ -434,7 +414,8 @@ static esp_err_t stop_portal(void)
 
     if (mode == WIFI_MODE_APSTA) {
         /*
-         * APSTA -> STA выключает SoftAP, сохраняя подключение STA.
+         * APSTA -> STA turns off the SoftAP while preserving the STA
+         * connection.
          */
         err = esp_wifi_set_mode(WIFI_MODE_STA);
 
@@ -459,9 +440,8 @@ static esp_err_t stop_portal(void)
 // Wi-Fi reconnect
 // -----------------------------------------------------------------------------
 
-static void retry_connect_cb(void *arg)
-{
-    (void)arg;
+static void retry_connect_cb(void *arg) {
+    (void) arg;
 
     if (!state_wifi_started() ||
         !state_has_credentials() ||
@@ -504,8 +484,7 @@ static void retry_connect_cb(void *arg)
 }
 
 static void handle_sta_disconnected(
-    const wifi_event_sta_disconnected_t *event)
-{
+    const wifi_event_sta_disconnected_t *event) {
     state_set(NET_CONNECTING, false, NULL);
 
     if (!state_has_credentials()) {
@@ -550,9 +529,8 @@ static void handle_sta_disconnected(
 // SNTP
 // -----------------------------------------------------------------------------
 
-static void on_time_sync(struct timeval *tv)
-{
-    (void)tv;
+static void on_time_sync(struct timeval *tv) {
+    (void) tv;
 
     ESP_LOGI(TAG, "System time synchronized by SNTP");
 
@@ -567,8 +545,7 @@ static void on_time_sync(struct timeval *tv)
     }
 }
 
-static void start_sntp(void)
-{
+static void start_sntp(void) {
     if (s_sntp_initialized) {
         return;
     }
@@ -576,12 +553,12 @@ static void start_sntp(void)
     const settings_t *cfg = settings_get();
 
     const char *server =
-        cfg != NULL && cfg->ntp[0] != '\0'
-            ? cfg->ntp
-            : DEFAULT_NTP_SERVER;
+            cfg != NULL && cfg->ntp[0] != '\0'
+                ? cfg->ntp
+                : DEFAULT_NTP_SERVER;
 
     esp_sntp_config_t sntp_config =
-        ESP_NETIF_SNTP_DEFAULT_CONFIG(server);
+            ESP_NETIF_SNTP_DEFAULT_CONFIG(server);
 
     sntp_config.sync_cb = on_time_sync;
     sntp_config.start = true;
@@ -611,9 +588,8 @@ static void wifi_event(
     void *arg,
     esp_event_base_t base,
     int32_t id,
-    void *data)
-{
-    (void)arg;
+    void *data) {
+    (void) arg;
 
     if (base != WIFI_EVENT) {
         return;
@@ -678,9 +654,8 @@ static void ip_event(
     void *arg,
     esp_event_base_t base,
     int32_t id,
-    void *data)
-{
-    (void)arg;
+    void *data) {
+    (void) arg;
 
     if (base != IP_EVENT || id != IP_EVENT_STA_GOT_IP || data == NULL) {
         return;
@@ -705,8 +680,8 @@ static void ip_event(
     ESP_LOGI(TAG, "Connected to Wi-Fi, IP=%s", ip);
 
     /*
-     * Аварийный AP автоматически выключается после успешного
-     * получения IP от основной сети.
+     * The emergency AP turns itself off automatically after an IP has been
+     * successfully obtained from the main network.
      */
     if (state_portal_up()) {
         const esp_err_t err = stop_portal();
@@ -724,8 +699,7 @@ static void ip_event(
 // Initialization cleanup
 // -----------------------------------------------------------------------------
 
-static void cleanup_init(void)
-{
+static void cleanup_init(void) {
     if (s_ip_handler != NULL) {
         esp_event_handler_instance_unregister(
             IP_EVENT,
@@ -778,8 +752,7 @@ static void cleanup_init(void)
 // Public API: initialization
 // -----------------------------------------------------------------------------
 
-esp_err_t net_init(void)
-{
+esp_err_t net_init(void) {
     if (s_initialized) {
         return ESP_OK;
     }
@@ -787,8 +760,8 @@ esp_err_t net_init(void)
     esp_err_t err;
 
     /*
-     * ESP-NETIF является глобальной подсистемой.
-     * Её deinit в ESP-IDF 6.1 не поддерживается.
+     * ESP-NETIF is a global subsystem.
+     * Its deinit is not supported in ESP-IDF 6.1.
      */
     if (!s_netif_initialized) {
         err = esp_netif_init();
@@ -803,7 +776,8 @@ esp_err_t net_init(void)
     }
 
     /*
-     * Default event loop может быть создан другим компонентом.
+     * The default event loop may have already been created by another
+     * component.
      */
     if (!s_event_loop_ready) {
         err = esp_event_loop_create_default();
@@ -933,8 +907,7 @@ esp_err_t net_init(void)
 // Public API: start
 // -----------------------------------------------------------------------------
 
-esp_err_t net_start(void)
-{
+esp_err_t net_start(void) {
     if (!s_initialized) {
         ESP_LOGE(TAG, "net_init() must be called before net_start()");
         return ESP_ERR_INVALID_STATE;
@@ -952,7 +925,7 @@ esp_err_t net_start(void)
     }
 
     /*
-     * Нет сохранённых credentials — запускаем AP-only.
+     * No saved credentials — start AP-only.
      */
     if (cfg->wifi_ssid[0] == '\0') {
         portENTER_CRITICAL(&s_state_mux);
@@ -976,7 +949,7 @@ esp_err_t net_start(void)
     );
 
     if (ssid_len == 0 ||
-        ssid_len > sizeof(((wifi_config_t *)0)->sta.ssid)) {
+        ssid_len > sizeof(((wifi_config_t *) 0)->sta.ssid)) {
         ESP_LOGE(TAG, "Invalid Wi-Fi SSID length: %u",
                  (unsigned)ssid_len);
         return ESP_ERR_INVALID_SIZE;
@@ -987,7 +960,7 @@ esp_err_t net_start(void)
         return ESP_ERR_INVALID_SIZE;
     }
 
-    if (pass_len > sizeof(((wifi_config_t *)0)->sta.password)) {
+    if (pass_len > sizeof(((wifi_config_t *) 0)->sta.password)) {
         ESP_LOGE(TAG, "Wi-Fi password is too long");
         return ESP_ERR_INVALID_SIZE;
     }
@@ -998,8 +971,8 @@ esp_err_t net_start(void)
     memcpy(sta_config.sta.password, cfg->wifi_pass, pass_len);
 
     sta_config.sta.threshold.authmode = pass_len > 0
-        ? WIFI_AUTH_WPA2_PSK
-        : WIFI_AUTH_OPEN;
+                                            ? WIFI_AUTH_WPA2_PSK
+                                            : WIFI_AUTH_OPEN;
 
     sta_config.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     sta_config.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
@@ -1052,8 +1025,7 @@ esp_err_t net_start(void)
 // Public API: status
 // -----------------------------------------------------------------------------
 
-net_state_t net_state(void)
-{
+net_state_t net_state(void) {
     portENTER_CRITICAL(&s_state_mux);
     const net_state_t state = s_state;
     portEXIT_CRITICAL(&s_state_mux);
@@ -1061,17 +1033,15 @@ net_state_t net_state(void)
     return state;
 }
 
-const char *net_ip(void)
-{
+const char *net_ip(void) {
     /*
-     * Совместимый API.
-     * Для конкурентного чтения использовать net_ip_copy().
+     * Compatible API.
+     * For concurrent reads use net_ip_copy().
      */
     return s_ip;
 }
 
-esp_err_t net_ip_copy(char *buffer, size_t size)
-{
+esp_err_t net_ip_copy(char *buffer, size_t size) {
     if (buffer == NULL || size == 0) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -1092,8 +1062,7 @@ esp_err_t net_ip_copy(char *buffer, size_t size)
     return ESP_OK;
 }
 
-int net_rssi(void)
-{
+int net_rssi(void) {
     if (net_state() != NET_CONNECTED) {
         return 0;
     }
@@ -1109,13 +1078,11 @@ int net_rssi(void)
     return ap.rssi;
 }
 
-const char *net_device_id(void)
-{
+const char *net_device_id(void) {
     return s_dev_id;
 }
 
-const char *net_ap_ssid(void)
-{
+const char *net_ap_ssid(void) {
     return s_ap_ssid;
 }
 
@@ -1123,8 +1090,7 @@ const char *net_ap_ssid(void)
 // Public API: power management
 // -----------------------------------------------------------------------------
 
-void net_set_power_save(bool enabled)
-{
+void net_set_power_save(bool enabled) {
     state_set_power_save(enabled);
 
     if (!state_wifi_started()) {
@@ -1138,8 +1104,7 @@ void net_set_power_save(bool enabled)
 // Public API: time synchronization callback
 // -----------------------------------------------------------------------------
 
-void net_set_time_sync_cb(void (*cb)(void))
-{
+void net_set_time_sync_cb(void (*cb)(void)) {
     portENTER_CRITICAL(&s_state_mux);
     s_time_cb = cb;
     portEXIT_CRITICAL(&s_state_mux);

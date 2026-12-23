@@ -1,4 +1,3 @@
-
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
@@ -45,11 +44,68 @@ enum {
 static air_history_t s_hist;
 
 // -----------------------------------------------------------------------------
+// Panel command recorders
+//
+// The desktop has no CO5300, so these stand in for display_set_brightness()
+// and display_set_sleep(). With --idle-log they make the power state machine
+// observable from outside instead of having to guess it from the pixels.
+// --stats goes one step further and totals the drawing work at the end of the
+// run: flushes, flushed pixels and time spent inside lv_timer_handler().
+// -----------------------------------------------------------------------------
+
+static bool s_idle_log;
+static int s_panel_level;
+static bool s_panel_asleep;
+static uint32_t s_sleep_requests;
+static uint32_t s_flush_count;
+static uint64_t s_flush_pixels;
+static lv_display_flush_cb_t s_real_flush;
+
+// Draw work totals, reported by --stats.
+//
+// SDL's performance counter is used instead of clock() so that the numbers do
+// not depend on the CPU time of the SDL window itself.
+static bool s_stats;
+static double s_handler_ms;
+static uint32_t s_handler_calls;
+static uint64_t s_perf_freq;
+
+// --idle-after N: force the inactivity timeout even in screenshot mode, so the
+// dimmed and sleeping states can be captured. -1 keeps the mode's default.
+static int64_t s_idle_after = -1;
+
+static void sim_set_brightness(uint8_t level) {
+    s_panel_level = level;
+}
+
+static void sim_set_sleep(bool sleep) {
+    s_sleep_requests++;
+    s_panel_asleep = sleep;
+}
+
+// Counts how many times LVGL actually pushes pixels. During sleep this must
+// stay put: a refresh of an invisible screen is wasted QSPI traffic.
+static void counting_flush_cb(
+    lv_display_t *disp,
+    const lv_area_t *area,
+    uint8_t *px_map) {
+    s_flush_count++;
+
+    if (area != NULL) {
+        s_flush_pixels += (uint64_t) lv_area_get_width(area) *
+                          (uint64_t) lv_area_get_height(area);
+    }
+
+    if (s_real_flush != NULL) {
+        s_real_flush(disp, area, px_map);
+    }
+}
+
+// -----------------------------------------------------------------------------
 // Command-line parsing
 // -----------------------------------------------------------------------------
 
-static void print_usage(const char *program)
-{
+static void print_usage(const char *program) {
     printf(
         "Usage: %s [OPTIONS]\n"
         "\n"
@@ -60,7 +116,11 @@ static void print_usage(const char *program)
         "  --warp N               Virtual time speed (default: 1)\n"
         "  --scenario NAME        good, normal or bad\n"
         "  --offset SEC           Shift the virtual clock and simulation phase\n"
+        "  --idle-log             Log screen power transitions and refresh activity\n"
+        "  --idle-after SEC       Force the inactivity timeout even with --shots\n"
+        "  --wake-at SEC          Wake the screen SEC seconds after start (once)\n"
         "  --shots DIR N          Save N BMP screenshots to DIR and exit\n"
+        "  --stats                Print drawing work totals at the end\n"
         "\n"
         "Examples:\n"
         "  %s\n"
@@ -81,8 +141,7 @@ static bool parse_integer(
     const char *text,
     int64_t min_value,
     int64_t max_value,
-    int64_t *out)
-{
+    int64_t *out) {
     if (text == NULL || out == NULL || text[0] == '\0') {
         return false;
     }
@@ -100,12 +159,11 @@ static bool parse_integer(
         return false;
     }
 
-    *out = (int64_t)value;
+    *out = (int64_t) value;
     return true;
 }
 
-static bool parse_scenario(const char *name, int *scenario)
-{
+static bool parse_scenario(const char *name, int *scenario) {
     if (name == NULL || scenario == NULL) {
         return false;
     }
@@ -136,14 +194,17 @@ static bool parse_arguments(
     int *warp,
     int *page,
     int *scenario,
-    int64_t *offset)
-{
+    int64_t *offset,
+    bool *idle_log,
+    int64_t *wake_at) {
     *shots_dir = NULL;
     *shots_count = 0;
     *warp = 1;
     *page = -1;
     *scenario = SC_NORMAL;
     *offset = 0;
+    *idle_log = false;
+    *wake_at = -1;
 
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
@@ -163,23 +224,22 @@ static bool parse_arguments(
             int64_t count;
 
             if (!parse_integer(
-                    argv[i + 2],
-                    1,
-                    MAX_SCREENSHOTS,
-                    &count)) {
+                argv[i + 2],
+                1,
+                MAX_SCREENSHOTS,
+                &count)) {
                 fprintf(stderr, "Invalid screenshot count: %s\n", argv[i + 2]);
                 return false;
             }
 
             *shots_dir = argv[++i];
-            *shots_count = (int)count;
+            *shots_count = (int) count;
             i++;
 
             if ((*shots_dir)[0] == '\0') {
                 fprintf(stderr, "Screenshot directory cannot be empty\n");
                 return false;
             }
-
         } else if (strcmp(arg, "--page") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "--page requires a page number\n");
@@ -189,17 +249,16 @@ static bool parse_arguments(
             int64_t value;
 
             if (!parse_integer(
-                    argv[++i],
-                    0,
-                    UI_PAGE_COUNT - 1,
-                    &value)) {
+                argv[++i],
+                0,
+                UI_PAGE_COUNT - 1,
+                &value)) {
                 fprintf(stderr, "Page must be between 0 and %d\n",
                         UI_PAGE_COUNT - 1);
                 return false;
             }
 
-            *page = (int)value;
-
+            *page = (int) value;
         } else if (strcmp(arg, "--lang") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "--lang requires a language code\n");
@@ -217,7 +276,6 @@ static bool parse_arguments(
             }
 
             i18n_set_lang(i18n_lang_from_code(code));
-
         } else if (strcmp(arg, "--warp") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "--warp requires a multiplier\n");
@@ -227,17 +285,16 @@ static bool parse_arguments(
             int64_t value;
 
             if (!parse_integer(
-                    argv[++i],
-                    1,
-                    MAX_WARP,
-                    &value)) {
+                argv[++i],
+                1,
+                MAX_WARP,
+                &value)) {
                 fprintf(stderr, "Warp must be between 1 and %d\n",
                         MAX_WARP);
                 return false;
             }
 
-            *warp = (int)value;
-
+            *warp = (int) value;
         } else if (strcmp(arg, "--offset") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "--offset requires a number of seconds\n");
@@ -245,14 +302,13 @@ static bool parse_arguments(
             }
 
             if (!parse_integer(
-                    argv[++i],
-                    0,
-                    INT64_MAX - INITIAL_HISTORY_SECONDS,
-                    offset)) {
+                argv[++i],
+                0,
+                INT64_MAX - INITIAL_HISTORY_SECONDS,
+                offset)) {
                 fprintf(stderr, "Invalid clock offset\n");
                 return false;
             }
-
         } else if (strcmp(arg, "--scenario") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "--scenario requires a scenario name\n");
@@ -264,7 +320,30 @@ static bool parse_arguments(
                         "Unknown scenario. Use good, normal or bad\n");
                 return false;
             }
+        } else if (strcmp(arg, "--idle-log") == 0) {
+            *idle_log = true;
+        } else if (strcmp(arg, "--stats") == 0) {
+            /*
+             * Pure measurement flags, so they are written straight to their
+             * file-scope state instead of widening parse_arguments() further.
+             */
+            s_stats = true;
+        } else if (strcmp(arg, "--idle-after") == 0) {
+            if (i + 1 >= argc ||
+                !parse_integer(argv[i + 1], 0, INT_MAX, &s_idle_after)) {
+                fprintf(stderr, "--idle-after requires a number of seconds\n");
+                return false;
+            }
 
+            i++;
+        } else if (strcmp(arg, "--wake-at") == 0) {
+            if (i + 1 >= argc ||
+                !parse_integer(argv[i + 1], 0, INT_MAX, wake_at)) {
+                fprintf(stderr, "--wake-at requires a number of seconds\n");
+                return false;
+            }
+
+            i++;
         } else {
             fprintf(stderr, "Unknown option: %s\n", arg);
             return false;
@@ -289,8 +368,7 @@ static bool parse_arguments(
 // Screenshot directory
 // -----------------------------------------------------------------------------
 
-static bool ensure_directory(const char *path)
-{
+static bool ensure_directory(const char *path) {
     struct stat st;
 
     if (stat(path, &st) == 0) {
@@ -321,15 +399,13 @@ static bool ensure_directory(const char *path)
 
 // Returns a positive modulo result.
 // Useful for cyclic simulation even with unusual timestamps.
-static int64_t positive_mod(int64_t value, int64_t divisor)
-{
+static int64_t positive_mod(int64_t value, int64_t divisor) {
     const int64_t result = value % divisor;
     return result < 0 ? result + divisor : result;
 }
 
 // Generate a periodic phase in radians.
-static float phase(float time, float period)
-{
+static float phase(float time, float period) {
     const float two_pi = 6.28318530718f;
     return fmodf(time / period, two_pi);
 }
@@ -346,44 +422,43 @@ static float phase(float time, float period)
 static void synth(
     air_sample_t *sample,
     int64_t t,
-    int scenario)
-{
+    int scenario) {
     if (sample == NULL) {
         return;
     }
 
     const float bias =
-        scenario == SC_GOOD
-            ? 0.45f
-            : scenario == SC_BAD
-                ? 2.2f
-                : 1.0f;
+            scenario == SC_GOOD
+                ? 0.45f
+                : scenario == SC_BAD
+                      ? 2.2f
+                      : 1.0f;
 
     const int64_t cycle = positive_mod(t, 900);
 
     // Room occupancy and ventilation cycle.
     const float occupancy =
-        1.0f - expf(-(float)cycle / 420.0f);
+            1.0f - expf(-(float) cycle / 420.0f);
 
     float co2 =
-        430.0f + 900.0f * occupancy * bias;
+            430.0f + 900.0f * occupancy * bias;
 
-    co2 += 12.0f * sinf(phase((float)positive_mod(t, 23248), 37.0f));
+    co2 += 12.0f * sinf(phase((float) positive_mod(t, 23248), 37.0f));
 
     // Cooking activity causes temporary PM and VOC spikes.
     const int64_t cook = positive_mod(t, 3600);
 
     const float cook_delta =
-        ((float)cook - 2400.0f) / 180.0f;
+            ((float) cook - 2400.0f) / 180.0f;
 
     const float spike =
-        expf(-(cook_delta * cook_delta));
+            expf(-(cook_delta * cook_delta));
 
     float pm25 =
-        (3.0f + 22.0f * spike) * bias;
+            (3.0f + 22.0f * spike) * bias;
 
     pm25 += 0.8f * sinf(
-        phase((float)positive_mod(t, 1446), 23.0f)
+        phase((float) positive_mod(t, 1446), 23.0f)
     );
 
     if (pm25 < 0.0f) {
@@ -391,14 +466,14 @@ static void synth(
     }
 
     const float voc =
-        90.0f +
-        120.0f * spike * bias +
-        18.0f * sinf(
-            phase((float)positive_mod(t, 56549), 900.0f)
-        ) * bias;
+            90.0f +
+            120.0f * spike * bias +
+            18.0f * sinf(
+                phase((float) positive_mod(t, 56549), 900.0f)
+            ) * bias;
 
     const float nox =
-        1.0f + 40.0f * spike * bias;
+            1.0f + 40.0f * spike * bias;
 
     sample->v[AIR_PM1] = pm25 * 0.72f;
     sample->v[AIR_PM25] = pm25;
@@ -406,18 +481,18 @@ static void synth(
     sample->v[AIR_PM10] = pm25 * 1.30f;
 
     sample->v[AIR_HUM] =
-        46.0f +
-        9.0f * sinf(
-            phase((float)positive_mod(t, 15080), 2400.0f)
-        ) +
-        6.0f * spike;
+            46.0f +
+            9.0f * sinf(
+                phase((float) positive_mod(t, 15080), 2400.0f)
+            ) +
+            6.0f * spike;
 
     sample->v[AIR_TEMP] =
-        22.2f +
-        1.6f * sinf(
-            phase((float)positive_mod(t, 22620), 3600.0f)
-        ) +
-        0.8f * spike;
+            22.2f +
+            1.6f * sinf(
+                phase((float) positive_mod(t, 22620), 3600.0f)
+            ) +
+            0.8f * spike;
 
     sample->v[AIR_VOC] = voc;
     sample->v[AIR_NOX] = nox;
@@ -425,11 +500,11 @@ static void synth(
 
     // Background household noise with cooking activity.
     sample->v[AIR_NOISE] =
-        38.0f +
-        16.0f * spike * bias +
-        4.0f * sinf(
-            phase((float)positive_mod(t, 69), 11.0f)
-        );
+            38.0f +
+            16.0f * spike * bias +
+            4.0f * sinf(
+                phase((float) positive_mod(t, 69), 11.0f)
+            );
 
     sample->valid = true;
     sample->age_s = 0;
@@ -439,25 +514,22 @@ static void synth(
 // BMP screenshot writer
 // -----------------------------------------------------------------------------
 
-static void write_u16_le(uint8_t *dst, uint16_t value)
-{
-    dst[0] = (uint8_t)(value & 0xFF);
-    dst[1] = (uint8_t)(value >> 8);
+static void write_u16_le(uint8_t *dst, uint16_t value) {
+    dst[0] = (uint8_t) (value & 0xFF);
+    dst[1] = (uint8_t) (value >> 8);
 }
 
-static void write_u32_le(uint8_t *dst, uint32_t value)
-{
-    dst[0] = (uint8_t)(value & 0xFF);
-    dst[1] = (uint8_t)(value >> 8);
-    dst[2] = (uint8_t)(value >> 16);
-    dst[3] = (uint8_t)(value >> 24);
+static void write_u32_le(uint8_t *dst, uint32_t value) {
+    dst[0] = (uint8_t) (value & 0xFF);
+    dst[1] = (uint8_t) (value >> 8);
+    dst[2] = (uint8_t) (value >> 16);
+    dst[3] = (uint8_t) (value >> 24);
 }
 
 // Save an LVGL XRGB8888 draw buffer as a 32-bit top-down BMP.
 static bool save_bmp(
     const char *path,
-    const lv_draw_buf_t *buf)
-{
+    const lv_draw_buf_t *buf) {
     if (path == NULL ||
         buf == NULL ||
         buf->data == NULL) {
@@ -482,10 +554,10 @@ static bool save_bmp(
     }
 
     const uint64_t image_size =
-        (uint64_t)row_bytes * height;
+            (uint64_t) row_bytes * height;
 
     const uint64_t file_size =
-        14ULL + 40ULL + image_size;
+            14ULL + 40ULL + image_size;
 
     if (image_size > UINT32_MAX ||
         file_size > UINT32_MAX) {
@@ -499,7 +571,7 @@ static bool save_bmp(
     header[0] = 'B';
     header[1] = 'M';
 
-    write_u32_le(header + 2, (uint32_t)file_size);
+    write_u32_le(header + 2, (uint32_t) file_size);
     write_u32_le(header + 10, 54);
 
     // BITMAPINFOHEADER.
@@ -509,13 +581,13 @@ static bool save_bmp(
     // A negative height creates a top-down bitmap.
     write_u32_le(
         header + 22,
-        (uint32_t)(-(int32_t)height)
+        (uint32_t) (-(int32_t) height)
     );
 
     write_u16_le(header + 26, 1);
     write_u16_le(header + 28, 32);
 
-    write_u32_le(header + 34, (uint32_t)image_size);
+    write_u32_le(header + 34, (uint32_t) image_size);
 
     FILE *file = fopen(path, "wb");
 
@@ -532,7 +604,7 @@ static bool save_bmp(
 
     for (uint32_t y = 0; success && y < height; y++) {
         const uint8_t *row =
-            buf->data + (size_t)y * stride;
+                buf->data + (size_t) y * stride;
 
         if (fwrite(row, 1, row_bytes, file) != row_bytes) {
             success = false;
@@ -554,8 +626,7 @@ static bool save_bmp(
 }
 
 // Capture the active LVGL screen and save it as a BMP.
-static bool take_shot(const char *dir, int index)
-{
+static bool take_shot(const char *dir, int index) {
     lv_draw_buf_t *snapshot = lv_snapshot_take(
         lv_screen_active(),
         LV_COLOR_FORMAT_XRGB8888
@@ -576,7 +647,7 @@ static bool take_shot(const char *dir, int index)
         index
     );
 
-    if (written < 0 || (size_t)written >= sizeof(path)) {
+    if (written < 0 || (size_t) written >= sizeof(path)) {
         fprintf(stderr, "Screenshot path is too long\n");
         lv_draw_buf_destroy(snapshot);
         return false;
@@ -600,8 +671,7 @@ static bool take_shot(const char *dir, int index)
 static bool virtual_elapsed_seconds(
     uint64_t elapsed_ms,
     uint32_t warp,
-    uint64_t *out_seconds)
-{
+    uint64_t *out_seconds) {
     if (out_seconds == NULL || warp == 0) {
         return false;
     }
@@ -614,10 +684,10 @@ static bool virtual_elapsed_seconds(
     }
 
     const uint64_t whole_scaled =
-        whole_seconds * warp;
+            whole_seconds * warp;
 
     const uint64_t fraction_scaled =
-        (remaining_ms * warp) / 1000;
+            (remaining_ms * warp) / 1000;
 
     if (whole_scaled > UINT64_MAX - fraction_scaled) {
         return false;
@@ -628,15 +698,14 @@ static bool virtual_elapsed_seconds(
     return true;
 }
 
-static void format_clock(int64_t virtual_time, char out[6])
-{
+static void format_clock(int64_t virtual_time, char out[6]) {
     const int64_t seconds_per_day = 24LL * 3600LL;
 
     const int64_t day_time =
-        positive_mod(virtual_time, seconds_per_day);
+            positive_mod(virtual_time, seconds_per_day);
 
-    const unsigned hour = (unsigned)(day_time / 3600);
-    const unsigned minute = (unsigned)((day_time / 60) % 60);
+    const unsigned hour = (unsigned) (day_time / 3600);
+    const unsigned minute = (unsigned) ((day_time / 60) % 60);
 
     snprintf(
         out,
@@ -653,14 +722,13 @@ static void format_clock(int64_t virtual_time, char out[6])
 
 static void preload_history(
     int64_t virtual_time,
-    int scenario)
-{
+    int scenario) {
     air_history_init(&s_hist, 60);
 
     // Preload exactly three hours of synthetic measurements.
     // This gives the charts useful data immediately after startup.
     const int64_t start =
-        virtual_time - INITIAL_HISTORY_SECONDS;
+            virtual_time - INITIAL_HISTORY_SECONDS;
 
     air_sample_t sample;
 
@@ -669,13 +737,12 @@ static void preload_history(
     for (int64_t t = start;
          t < virtual_time;
          t += HISTORY_SAMPLE_INTERVAL) {
-
         synth(&sample, t, scenario);
 
         air_history_push(
             &s_hist,
             &sample,
-            (time_t)t
+            (time_t) t
         );
     }
 }
@@ -684,41 +751,45 @@ static void preload_history(
 // Main
 // -----------------------------------------------------------------------------
 
-int main(int argc, char **argv)
-{
+int main(int argc, char **argv) {
     const char *shots_dir;
     int shots_count;
     int warp;
     int page;
     int scenario;
     int64_t offset;
+    bool idle_log;
+    int64_t wake_at;
 
     // English is the default language. --lang can override it.
     i18n_set_lang(LANG_EN);
 
     if (!parse_arguments(
-            argc,
-            argv,
-            &shots_dir,
-            &shots_count,
-            &warp,
-            &page,
-            &scenario,
-            &offset)) {
-
+        argc,
+        argv,
+        &shots_dir,
+        &shots_count,
+        &warp,
+        &page,
+        &scenario,
+        &offset,
+        &idle_log,
+        &wake_at)) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
     }
+
+    s_idle_log = idle_log;
 
     if (shots_dir != NULL && !ensure_directory(shots_dir)) {
         return EXIT_FAILURE;
     }
 
     const int64_t virtual_start =
-        INITIAL_HISTORY_SECONDS + offset;
+            INITIAL_HISTORY_SECONDS + offset;
 
     // Ensure the initial virtual time is representable by time_t.
-    if ((int64_t)(time_t)virtual_start != virtual_start) {
+    if ((int64_t) (time_t) virtual_start != virtual_start) {
         fprintf(stderr, "Virtual clock offset is out of range\n");
         return EXIT_FAILURE;
     }
@@ -746,6 +817,10 @@ int main(int argc, char **argv)
         "Monitor SEN66 - Simulator"
     );
 
+    // Count real flushes without changing what the SDL driver does.
+    s_real_flush = lv_display_get_flush_cb(display);
+    lv_display_set_flush_cb(display, counting_flush_cb);
+
     lv_sdl_mouse_create();
 
     // -------------------------------------------------------------------------
@@ -767,14 +842,18 @@ int main(int argc, char **argv)
         .brightness = 200,
         .night_brightness = 20,
 
-        // Screenshot mode must not switch to the idle overlay.
-        .screen_timeout_s = shots_dir != NULL ? 0 : 20,
+        // Screenshot mode must not switch to the idle overlay unless
+        // --idle-after asks for it, so the dimmed view can be captured too.
+        .screen_timeout_s = shots_dir != NULL
+                                ? (s_idle_after >= 0 ? (uint16_t) s_idle_after : 0)
+                                : (s_idle_after >= 0 ? (uint16_t) s_idle_after : 20),
     };
 
     ui_init(
         &s_hist,
         &cfg,
-        NULL
+        sim_set_brightness,
+        sim_set_sleep
     );
 
     // A fixed page is used when --page was supplied.
@@ -787,8 +866,7 @@ int main(int argc, char **argv)
 
     printf(
         "SEN66 simulator started: scenario=%s, warp=%d, offset=%" PRId64 "\n",
-        scenario == SC_GOOD ? "good" :
-        scenario == SC_BAD ? "bad" : "normal",
+        scenario == SC_GOOD ? "good" : scenario == SC_BAD ? "bad" : "normal",
         warp,
         offset
     );
@@ -799,19 +877,26 @@ int main(int argc, char **argv)
 
     const uint64_t start_ms = SDL_GetTicks64();
 
+    if (s_stats) {
+        s_perf_freq = SDL_GetPerformanceFrequency();
+    }
+
     uint64_t next_ui_tick_ms =
-        start_ms + UI_TICK_INTERVAL_MS;
+            start_ms + UI_TICK_INTERVAL_MS;
 
     uint64_t next_shot_ms =
-        start_ms + SCREENSHOT_INITIAL_DELAY_MS;
+            start_ms + SCREENSHOT_INITIAL_DELAY_MS;
 
     uint64_t next_page_ms =
-        start_ms + PAGE_CHANGE_INTERVAL_MS;
+            start_ms + PAGE_CHANGE_INTERVAL_MS;
 
     int shot_index = 0;
     int exit_code = EXIT_SUCCESS;
 
     int64_t last_virtual_second = -1;
+
+    bool wake_done = false;
+    uint64_t next_log_ms = 0;
 
     air_sample_t sample;
     air_sample_clear(&sample);
@@ -821,7 +906,20 @@ int main(int argc, char **argv)
     // -------------------------------------------------------------------------
 
     for (;;) {
+        const uint64_t handler_start = s_perf_freq != 0
+                                           ? SDL_GetPerformanceCounter()
+                                           : 0;
+
         uint32_t sleep_ms = lv_timer_handler();
+
+        if (s_perf_freq != 0) {
+            const uint64_t handler_end = SDL_GetPerformanceCounter();
+
+            s_handler_ms +=
+                    (double) (handler_end - handler_start) * 1000.0 /
+                    (double) s_perf_freq;
+            s_handler_calls++;
+        }
 
         if (sleep_ms == LV_NO_TIMER_READY || sleep_ms > 20) {
             sleep_ms = 20;
@@ -843,25 +941,23 @@ int main(int argc, char **argv)
         uint64_t elapsed_virtual_s;
 
         if (!virtual_elapsed_seconds(
-                elapsed_ms,
-                (uint32_t)warp,
-                &elapsed_virtual_s)) {
-
+            elapsed_ms,
+            (uint32_t) warp,
+            &elapsed_virtual_s)) {
             fprintf(stderr, "Virtual clock overflow\n");
             exit_code = EXIT_FAILURE;
             break;
         }
 
         if (elapsed_virtual_s >
-            (uint64_t)(INT64_MAX - virtual_start)) {
-
+            (uint64_t) (INT64_MAX - virtual_start)) {
             fprintf(stderr, "Virtual clock exceeded its supported range\n");
             exit_code = EXIT_FAILURE;
             break;
         }
 
         const int64_t virtual_now =
-            virtual_start + (int64_t)elapsed_virtual_s;
+                virtual_start + (int64_t) elapsed_virtual_s;
 
         // ---------------------------------------------------------------------
         // Update measurements
@@ -879,7 +975,7 @@ int main(int argc, char **argv)
             air_history_push(
                 &s_hist,
                 &sample,
-                (time_t)virtual_now
+                (time_t) virtual_now
             );
 
             ui_update(&sample);
@@ -896,14 +992,14 @@ int main(int argc, char **argv)
                 battery = BATTERY_SCREENSHOT_LEVEL;
             } else {
                 const uint64_t elapsed_since_start =
-                    (uint64_t)(virtual_now - virtual_start);
+                        (uint64_t) (virtual_now - virtual_start);
 
                 const uint64_t drained =
-                    elapsed_since_start / BATTERY_DRAIN_INTERVAL_S;
+                        elapsed_since_start / BATTERY_DRAIN_INTERVAL_S;
 
                 battery = drained >= BATTERY_FULL
-                    ? 0
-                    : BATTERY_FULL - (int)drained;
+                              ? 0
+                              : BATTERY_FULL - (int) drained;
             }
 
             ui_set_ip("192.168.1.42");
@@ -928,13 +1024,61 @@ int main(int argc, char **argv)
         }
 
         // ---------------------------------------------------------------------
+        // Forced wake
+        //
+        // The desktop cannot be touched, so --wake-at drives ui_wake() the same
+        // way the touch callback does. It checks that the skeleton of the wake
+        // path works: brightness restored, drawing enabled again, refreshes
+        // resumed.
+        // ---------------------------------------------------------------------
+
+        if (!wake_done && wake_at > 0 &&
+            elapsed_ms >= (uint64_t) wake_at * 1000U) {
+            wake_done = true;
+            ui_wake();
+        }
+
+        // ---------------------------------------------------------------------
+        // Screen power log
+        //
+        // Printed from the first dim onwards, throttled to 4 Hz. "flushes" is
+        // cumulative: while asleep it must not move, which is the proof that
+        // the invisible screen is not being redrawn.
+        // ---------------------------------------------------------------------
+
+        if (s_idle_log && now_ms >= next_log_ms) {
+            next_log_ms = now_ms + 250;
+
+            uint32_t idle_s = 0;
+            bool dimmed = false, idle_shown = false, asleep = false;
+
+            ui_idle_debug(&idle_s, &dimmed, &idle_shown, &asleep);
+
+            if (dimmed || asleep || s_sleep_requests > 0) {
+                printf(
+                    "[idle] t=%" PRId64 "s idle=%us dim=%d sleep=%d "
+                    "level=%d sleep_req=%u panel_sleep=%d flushes=%u\n",
+                    virtual_now - virtual_start,
+                    (unsigned) idle_s,
+                    dimmed ? 1 : 0,
+                    asleep ? 1 : 0,
+                    s_panel_level,
+                    (unsigned) s_sleep_requests,
+                    s_panel_asleep ? 1 : 0,
+                    (unsigned) s_flush_count
+                );
+
+                fflush(stdout);
+            }
+        }
+
+        // ---------------------------------------------------------------------
         // Screenshot page rotation
         // ---------------------------------------------------------------------
 
         if (shots_dir != NULL &&
             page < 0 &&
             shot_index < shots_count) {
-
             while (now_ms >= next_page_ms) {
                 ui_goto_page(
                     shot_index % UI_PAGE_COUNT
@@ -950,7 +1094,6 @@ int main(int argc, char **argv)
 
         if (shots_dir != NULL &&
             now_ms >= next_shot_ms) {
-
             if (!take_shot(shots_dir, shot_index)) {
                 exit_code = EXIT_FAILURE;
                 break;
@@ -969,6 +1112,20 @@ int main(int argc, char **argv)
 
             next_shot_ms += SCREENSHOT_INTERVAL_MS;
         }
+    }
+
+    if (s_stats) {
+        printf(
+            "Draw work: calls=%u flushes=%u pixels=%" PRIu64 " "
+            "handler_total=%.1f ms handler_per_call=%.3f ms "
+            "virtual_seconds=%" PRId64 "\n",
+            (unsigned) s_handler_calls,
+            (unsigned) s_flush_count,
+            s_flush_pixels,
+            s_handler_ms,
+            s_handler_calls != 0 ? s_handler_ms / (double) s_handler_calls : 0.0,
+            (int64_t) (last_virtual_second - virtual_start)
+        );
     }
 
     return exit_code;

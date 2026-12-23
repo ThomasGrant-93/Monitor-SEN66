@@ -1,4 +1,3 @@
-
 #include "sen66.h"
 #include "board.h"
 
@@ -110,8 +109,7 @@ static SemaphoreHandle_t s_mutex;
 // No reflection (Sensirion).
 // -----------------------------------------------------------------------------
 
-static uint8_t crc8(const uint8_t *data, size_t len)
-{
+static uint8_t crc8(const uint8_t *data, size_t len) {
     uint8_t crc = 0xFF;
 
     for (size_t i = 0; i < len; i++) {
@@ -119,8 +117,8 @@ static uint8_t crc8(const uint8_t *data, size_t len)
 
         for (int bit = 0; bit < 8; bit++) {
             crc = (crc & 0x80)
-                ? (uint8_t)((crc << 1) ^ 0x31)
-                : (uint8_t)(crc << 1);
+                      ? (uint8_t) ((crc << 1) ^ 0x31)
+                      : (uint8_t) (crc << 1);
         }
     }
 
@@ -139,8 +137,7 @@ static uint8_t crc8(const uint8_t *data, size_t len)
 static esp_err_t cmd_write(uint16_t cmd,
                            const uint16_t *args,
                            int nargs,
-                           int delay_ms)
-{
+                           int delay_ms) {
     ESP_RETURN_ON_FALSE(
         s_dev != NULL,
         ESP_ERR_INVALID_STATE,
@@ -168,12 +165,12 @@ static esp_err_t cmd_write(uint16_t cmd,
 
     size_t len = 0;
 
-    buf[len++] = (uint8_t)(cmd >> 8);
-    buf[len++] = (uint8_t)(cmd & 0xFF);
+    buf[len++] = (uint8_t) (cmd >> 8);
+    buf[len++] = (uint8_t) (cmd & 0xFF);
 
     for (int i = 0; i < nargs; i++) {
-        buf[len] = (uint8_t)(args[i] >> 8);
-        buf[len + 1] = (uint8_t)(args[i] & 0xFF);
+        buf[len] = (uint8_t) (args[i] >> 8);
+        buf[len + 1] = (uint8_t) (args[i] & 0xFF);
         buf[len + 2] = crc8(&buf[len], 2);
 
         len += 3;
@@ -194,8 +191,7 @@ static esp_err_t cmd_write(uint16_t cmd,
 
 // Reads nwords 16-bit words.
 // Each word is transferred as two data bytes followed by CRC.
-static esp_err_t cmd_read(uint16_t *out, int nwords)
-{
+static esp_err_t cmd_read(uint16_t *out, int nwords) {
     ESP_RETURN_ON_FALSE(
         s_dev != NULL,
         ESP_ERR_INVALID_STATE,
@@ -218,7 +214,7 @@ static esp_err_t cmd_read(uint16_t *out, int nwords)
 
     uint8_t buf[CMD_READ_MAX_WORDS * 3];
 
-    const size_t len = (size_t)nwords * 3;
+    const size_t len = (size_t) nwords * 3;
 
     ESP_RETURN_ON_ERROR(
         i2c_master_receive(s_dev, buf, len, 200),
@@ -234,8 +230,8 @@ static esp_err_t cmd_read(uint16_t *out, int nwords)
             return ESP_ERR_INVALID_CRC;
         }
 
-        out[i] = (uint16_t)(
-            ((uint16_t)word[0] << 8) |
+        out[i] = (uint16_t) (
+            ((uint16_t) word[0] << 8) |
             word[1]
         );
     }
@@ -248,8 +244,7 @@ static esp_err_t cmd_read(uint16_t *out, int nwords)
 static esp_err_t cmd_query(uint16_t cmd,
                            int delay_ms,
                            uint16_t *out,
-                           int nwords)
-{
+                           int nwords) {
     ESP_RETURN_ON_ERROR(
         cmd_write(cmd, NULL, 0, delay_ms),
         TAG,
@@ -265,8 +260,7 @@ static esp_err_t cmd_query(uint16_t cmd,
 static void words_to_ascii(const uint16_t *words,
                            int nwords,
                            char *buf,
-                           size_t len)
-{
+                           size_t len) {
     if (buf == NULL || len == 0) {
         return;
     }
@@ -281,8 +275,8 @@ static void words_to_ascii(const uint16_t *words,
 
     for (int i = 0; i < nwords; i++) {
         const uint8_t bytes[2] = {
-            (uint8_t)(words[i] >> 8),
-            (uint8_t)(words[i] & 0xFF)
+            (uint8_t) (words[i] >> 8),
+            (uint8_t) (words[i] & 0xFF)
         };
 
         for (size_t j = 0; j < sizeof(bytes); j++) {
@@ -294,7 +288,7 @@ static void words_to_ascii(const uint16_t *words,
                 return;
             }
 
-            buf[pos++] = (char)bytes[j];
+            buf[pos++] = (char) bytes[j];
             buf[pos] = '\0';
         }
     }
@@ -309,8 +303,7 @@ static void words_to_ascii(const uint16_t *words,
 //
 // Recover the bus before installing the I2C driver:
 // release SDA by generating up to nine clock pulses and then issuing STOP.
-static void bus_recover(int sda, int scl)
-{
+static void bus_recover(int sda, int scl) {
     if (sda < 0 || scl < 0 ||
         sda >= GPIO_NUM_MAX || scl >= GPIO_NUM_MAX ||
         sda == scl) {
@@ -371,8 +364,7 @@ static void bus_recover(int sda, int scl)
 // I2C bus management
 // -----------------------------------------------------------------------------
 
-static esp_err_t bus_open(int sda, int scl)
-{
+static esp_err_t bus_open(int sda, int scl) {
     const i2c_master_bus_config_t bus_cfg = {
         .i2c_port = BOARD_SEN66_I2C_PORT,
         .sda_io_num = sda,
@@ -413,8 +405,7 @@ static esp_err_t bus_open(int sda, int scl)
     return ESP_OK;
 }
 
-static void bus_close(void)
-{
+static void bus_close(void) {
     if (s_dev != NULL) {
         esp_err_t err = i2c_master_bus_rm_device(s_dev);
 
@@ -445,8 +436,7 @@ static void bus_close(void)
 static esp_err_t sen66_product_name_unlocked(char *buf, size_t len);
 
 // Verify that the device at 0x6B is specifically an SEN66.
-static bool looks_like_sen66(void)
-{
+static bool looks_like_sen66(void) {
     char name[32] = {0};
 
     if (sen66_product_name_unlocked(name, sizeof(name)) != ESP_OK) {
@@ -463,8 +453,7 @@ static bool looks_like_sen66(void)
 // -----------------------------------------------------------------------------
 
 // Must be called under the SEN66 mutex.
-static esp_err_t sen66_init_unlocked(bool autodetect)
-{
+static esp_err_t sen66_init_unlocked(bool autodetect) {
     s_present = false;
     s_sda = -1;
     s_scl = -1;
@@ -475,18 +464,18 @@ static esp_err_t sen66_init_unlocked(bool autodetect)
     static const int candidates[][2] = BOARD_SEN66_CANDIDATES;
 
     const size_t candidate_count =
-        sizeof(candidates) / sizeof(candidates[0]);
+            sizeof(candidates) / sizeof(candidates[0]);
 
     const size_t attempts = autodetect ? candidate_count : 1;
 
     for (size_t i = 0; i < attempts; i++) {
         const int sda = (i == 0)
-            ? BOARD_SEN66_PIN_SDA
-            : candidates[i][0];
+                            ? BOARD_SEN66_PIN_SDA
+                            : candidates[i][0];
 
         const int scl = (i == 0)
-            ? BOARD_SEN66_PIN_SCL
-            : candidates[i][1];
+                            ? BOARD_SEN66_PIN_SCL
+                            : candidates[i][1];
 
         // Skip the default pair if it is also present in the candidate list.
         if (i > 0 &&
@@ -522,8 +511,8 @@ static esp_err_t sen66_init_unlocked(bool autodetect)
             }
 
             found =
-                (i2c_master_probe(s_bus, SEN66_ADDR, 100) == ESP_OK) &&
-                looks_like_sen66();
+                    (i2c_master_probe(s_bus, SEN66_ADDR, 100) == ESP_OK) &&
+                    looks_like_sen66();
         }
 
         if (found) {
@@ -569,8 +558,7 @@ static esp_err_t sen66_init_unlocked(bool autodetect)
 
 // Initialize the driver before starting tasks that use the SEN66 API.
 // The first initialization creates the mutex.
-esp_err_t sen66_init(bool autodetect)
-{
+esp_err_t sen66_init(bool autodetect) {
     if (s_mutex == NULL) {
         s_mutex = xSemaphoreCreateMutex();
 
@@ -583,8 +571,7 @@ esp_err_t sen66_init(bool autodetect)
     return SEN66_GUARDED(sen66_init_unlocked(autodetect));
 }
 
-void sen66_deinit(void)
-{
+void sen66_deinit(void) {
     SEN66_LOCK();
 
     bus_close();
@@ -596,8 +583,7 @@ void sen66_deinit(void)
     SEN66_UNLOCK();
 }
 
-void sen66_pins(int *sda, int *scl)
-{
+void sen66_pins(int *sda, int *scl) {
     SEN66_LOCK();
 
     if (sda != NULL) {
@@ -611,8 +597,7 @@ void sen66_pins(int *sda, int *scl)
     SEN66_UNLOCK();
 }
 
-bool sen66_present(void)
-{
+bool sen66_present(void) {
     SEN66_LOCK();
 
     const bool present = s_present;
@@ -626,8 +611,7 @@ bool sen66_present(void)
 // Configuration
 // -----------------------------------------------------------------------------
 
-esp_err_t sen66_set_temp_offset(float celsius)
-{
+esp_err_t sen66_set_temp_offset(float celsius) {
     if (!isfinite(celsius)) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -653,7 +637,7 @@ esp_err_t sen66_set_temp_offset(float celsius)
     //
     // Only the fixed offset in slot 0 is modified.
     const uint16_t args[4] = {
-        (uint16_t)(int16_t)raw,
+        (uint16_t) (int16_t) raw,
         0,
         0,
         0,
@@ -664,15 +648,13 @@ esp_err_t sen66_set_temp_offset(float celsius)
     );
 }
 
-esp_err_t sen66_set_altitude(uint16_t meters)
-{
+esp_err_t sen66_set_altitude(uint16_t meters) {
     return SEN66_GUARDED(
         cmd_write(CMD_SENSOR_ALTITUDE, &meters, 1, 20)
     );
 }
 
-esp_err_t sen66_set_co2_asc(bool enabled)
-{
+esp_err_t sen66_set_co2_asc(bool enabled) {
     const uint16_t value = enabled ? 1 : 0;
 
     return SEN66_GUARDED(
@@ -685,8 +667,7 @@ esp_err_t sen66_set_co2_asc(bool enabled)
 // -----------------------------------------------------------------------------
 
 static esp_err_t sen66_get_voc_state_unlocked(
-    uint8_t state[SEN66_VOC_STATE_LEN])
-{
+    uint8_t state[SEN66_VOC_STATE_LEN]) {
     uint16_t words[SEN66_VOC_STATE_LEN / 2];
 
     ESP_RETURN_ON_ERROR(
@@ -701,15 +682,14 @@ static esp_err_t sen66_get_voc_state_unlocked(
     );
 
     for (int i = 0; i < SEN66_VOC_STATE_LEN / 2; i++) {
-        state[i * 2] = (uint8_t)(words[i] >> 8);
-        state[i * 2 + 1] = (uint8_t)(words[i] & 0xFF);
+        state[i * 2] = (uint8_t) (words[i] >> 8);
+        state[i * 2 + 1] = (uint8_t) (words[i] & 0xFF);
     }
 
     return ESP_OK;
 }
 
-esp_err_t sen66_get_voc_state(uint8_t state[SEN66_VOC_STATE_LEN])
-{
+esp_err_t sen66_get_voc_state(uint8_t state[SEN66_VOC_STATE_LEN]) {
     if (state == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -720,8 +700,7 @@ esp_err_t sen66_get_voc_state(uint8_t state[SEN66_VOC_STATE_LEN])
 }
 
 esp_err_t sen66_set_voc_state(
-    const uint8_t state[SEN66_VOC_STATE_LEN])
-{
+    const uint8_t state[SEN66_VOC_STATE_LEN]) {
     if (state == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -729,8 +708,8 @@ esp_err_t sen66_set_voc_state(
     uint16_t words[SEN66_VOC_STATE_LEN / 2];
 
     for (int i = 0; i < SEN66_VOC_STATE_LEN / 2; i++) {
-        words[i] = (uint16_t)(
-            ((uint16_t)state[i * 2] << 8) |
+        words[i] = (uint16_t) (
+            ((uint16_t) state[i * 2] << 8) |
             state[i * 2 + 1]
         );
     }
@@ -751,40 +730,35 @@ esp_err_t sen66_set_voc_state(
 // Measurement
 // -----------------------------------------------------------------------------
 
-esp_err_t sen66_start(void)
-{
+esp_err_t sen66_start(void) {
     return SEN66_GUARDED(
         cmd_write(CMD_START_MEASUREMENT, NULL, 0, 50)
     );
 }
 
-esp_err_t sen66_stop(void)
-{
+esp_err_t sen66_stop(void) {
     return SEN66_GUARDED(
         cmd_write(CMD_STOP_MEASUREMENT, NULL, 0, 1400)
     );
 }
 
-static float scaled_u16(uint16_t raw, float divisor)
-{
+static float scaled_u16(uint16_t raw, float divisor) {
     return (raw == UNKNOWN_U16)
-        ? NAN
-        : (float)raw / divisor;
+               ? NAN
+               : (float) raw / divisor;
 }
 
-static float scaled_i16(uint16_t raw, float divisor)
-{
-    const int16_t value = (int16_t)raw;
+static float scaled_i16(uint16_t raw, float divisor) {
+    const int16_t value = (int16_t) raw;
 
     return (value == UNKNOWN_I16)
-        ? NAN
-        : (float)value / divisor;
+               ? NAN
+               : (float) value / divisor;
 }
 
 // Reads the latest measurement.
 // Must be called while holding the SEN66 mutex.
-static esp_err_t sen66_read_unlocked(air_sample_t *out)
-{
+static esp_err_t sen66_read_unlocked(air_sample_t *out) {
     ESP_RETURN_ON_FALSE(
         out != NULL,
         ESP_ERR_INVALID_ARG,
@@ -824,8 +798,8 @@ static esp_err_t sen66_read_unlocked(air_sample_t *out)
     out->v[AIR_NOX] = scaled_i16(words[7], 10.0f);
 
     out->v[AIR_CO2] = (words[8] == UNKNOWN_U16)
-        ? NAN
-        : (float)words[8];
+                          ? NAN
+                          : (float) words[8];
 
     out->valid = true;
     out->age_s = 0;
@@ -837,8 +811,7 @@ static esp_err_t sen66_read_unlocked(air_sample_t *out)
 // Device information
 // -----------------------------------------------------------------------------
 
-static esp_err_t sen66_serial_unlocked(char *buf, size_t len)
-{
+static esp_err_t sen66_serial_unlocked(char *buf, size_t len) {
     ESP_RETURN_ON_FALSE(
         buf != NULL && len > 0,
         ESP_ERR_INVALID_ARG,
@@ -861,8 +834,7 @@ static esp_err_t sen66_serial_unlocked(char *buf, size_t len)
     return ESP_OK;
 }
 
-static esp_err_t sen66_product_name_unlocked(char *buf, size_t len)
-{
+static esp_err_t sen66_product_name_unlocked(char *buf, size_t len) {
     ESP_RETURN_ON_FALSE(
         buf != NULL && len > 0,
         ESP_ERR_INVALID_ARG,
@@ -885,8 +857,7 @@ static esp_err_t sen66_product_name_unlocked(char *buf, size_t len)
     return ESP_OK;
 }
 
-static esp_err_t sen66_version_unlocked(uint8_t *major, uint8_t *minor)
-{
+static esp_err_t sen66_version_unlocked(uint8_t *major, uint8_t *minor) {
     ESP_RETURN_ON_FALSE(
         major != NULL && minor != NULL,
         ESP_ERR_INVALID_ARG,
@@ -902,14 +873,13 @@ static esp_err_t sen66_version_unlocked(uint8_t *major, uint8_t *minor)
         "failed to read firmware version"
     );
 
-    *major = (uint8_t)(words[0] >> 8);
-    *minor = (uint8_t)(words[0] & 0xFF);
+    *major = (uint8_t) (words[0] >> 8);
+    *minor = (uint8_t) (words[0] & 0xFF);
 
     return ESP_OK;
 }
 
-static esp_err_t sen66_read_status_unlocked(uint32_t *status)
-{
+static esp_err_t sen66_read_status_unlocked(uint32_t *status) {
     ESP_RETURN_ON_FALSE(
         status != NULL,
         ESP_ERR_INVALID_ARG,
@@ -925,7 +895,7 @@ static esp_err_t sen66_read_status_unlocked(uint32_t *status)
         "failed to read device status"
     );
 
-    *status = ((uint32_t)words[0] << 16) | words[1];
+    *status = ((uint32_t) words[0] << 16) | words[1];
 
     return ESP_OK;
 }
@@ -934,15 +904,13 @@ static esp_err_t sen66_read_status_unlocked(uint32_t *status)
 // Maintenance
 // -----------------------------------------------------------------------------
 
-esp_err_t sen66_reset(void)
-{
+esp_err_t sen66_reset(void) {
     return SEN66_GUARDED(
         cmd_write(CMD_DEVICE_RESET, NULL, 0, 1200)
     );
 }
 
-esp_err_t sen66_fan_clean(void)
-{
+esp_err_t sen66_fan_clean(void) {
     // The sensor must be in Idle mode.
     // The fan cleaning operation itself takes approximately 10 seconds.
     return SEN66_GUARDED(
@@ -954,8 +922,7 @@ esp_err_t sen66_fan_clean(void)
 // The correction value is 0xFFFF if the calibration failed.
 static esp_err_t sen66_forced_co2_recal_unlocked(
     uint16_t target_ppm,
-    uint16_t *correction)
-{
+    uint16_t *correction) {
     if (correction != NULL) {
         *correction = UNKNOWN_U16;
     }
@@ -979,16 +946,15 @@ static esp_err_t sen66_forced_co2_recal_unlocked(
     }
 
     return (words[0] == UNKNOWN_U16)
-        ? ESP_FAIL
-        : ESP_OK;
+               ? ESP_FAIL
+               : ESP_OK;
 }
 
 // -----------------------------------------------------------------------------
 // Status text
 // -----------------------------------------------------------------------------
 
-void sen66_status_text(uint32_t status, char *buf, size_t len)
-{
+void sen66_status_text(uint32_t status, char *buf, size_t len) {
     if (buf == NULL || len == 0) {
         return;
     }
@@ -997,13 +963,13 @@ void sen66_status_text(uint32_t status, char *buf, size_t len)
         uint32_t bit;
         const char *text;
     } messages[] = {
-        {SEN66_ST_FAN_ERROR,   "Fan error"},
-        {SEN66_ST_RHT_ERROR,   "Temperature/humidity error"},
-        {SEN66_ST_GAS_ERROR,   "VOC/NOx sensor error"},
+        {SEN66_ST_FAN_ERROR, "Fan error"},
+        {SEN66_ST_RHT_ERROR, "Temperature/humidity error"},
+        {SEN66_ST_GAS_ERROR, "VOC/NOx sensor error"},
         {SEN66_ST_CO2_1_ERROR, "CO2 sensor error"},
         {SEN66_ST_CO2_2_ERROR, "CO2 sensor 2 error"},
-        {SEN66_ST_HCHO_ERROR,  "Formaldehyde sensor error"},
-        {SEN66_ST_PM_ERROR,    "Particulate matter sensor error"},
+        {SEN66_ST_HCHO_ERROR, "Formaldehyde sensor error"},
+        {SEN66_ST_PM_ERROR, "Particulate matter sensor error"},
         {SEN66_ST_FAN_WARNING, "Fan warning"},
     };
 
@@ -1033,12 +999,12 @@ void sen66_status_text(uint32_t status, char *buf, size_t len)
             return;
         }
 
-        if ((size_t)written >= available) {
+        if ((size_t) written >= available) {
             buf[len - 1] = '\0';
             return;
         }
 
-        used += (size_t)written;
+        used += (size_t) written;
     }
 
     // Do not silently report OK when unknown status bits are set.
@@ -1059,12 +1025,12 @@ void sen66_status_text(uint32_t status, char *buf, size_t len)
             return;
         }
 
-        if ((size_t)written >= available) {
+        if ((size_t) written >= available) {
             buf[len - 1] = '\0';
             return;
         }
 
-        used += (size_t)written;
+        used += (size_t) written;
     }
 
     if (used == 0) {
@@ -1078,8 +1044,7 @@ void sen66_status_text(uint32_t status, char *buf, size_t len)
 // Each complete I2C transaction is protected by the SEN66 mutex.
 // -----------------------------------------------------------------------------
 
-esp_err_t sen66_read(air_sample_t *out)
-{
+esp_err_t sen66_read(air_sample_t *out) {
     if (out == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -1089,8 +1054,7 @@ esp_err_t sen66_read(air_sample_t *out)
     );
 }
 
-esp_err_t sen66_serial(char *buf, size_t len)
-{
+esp_err_t sen66_serial(char *buf, size_t len) {
     if (buf == NULL || len == 0) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -1102,8 +1066,7 @@ esp_err_t sen66_serial(char *buf, size_t len)
     );
 }
 
-esp_err_t sen66_product_name(char *buf, size_t len)
-{
+esp_err_t sen66_product_name(char *buf, size_t len) {
     if (buf == NULL || len == 0) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -1115,8 +1078,7 @@ esp_err_t sen66_product_name(char *buf, size_t len)
     );
 }
 
-esp_err_t sen66_version(uint8_t *major, uint8_t *minor)
-{
+esp_err_t sen66_version(uint8_t *major, uint8_t *minor) {
     if (major == NULL || minor == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -1126,8 +1088,7 @@ esp_err_t sen66_version(uint8_t *major, uint8_t *minor)
     );
 }
 
-esp_err_t sen66_read_status(uint32_t *status)
-{
+esp_err_t sen66_read_status(uint32_t *status) {
     if (status == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -1139,8 +1100,7 @@ esp_err_t sen66_read_status(uint32_t *status)
 
 esp_err_t sen66_forced_co2_recal(
     uint16_t target_ppm,
-    uint16_t *correction)
-{
+    uint16_t *correction) {
     return SEN66_GUARDED(
         sen66_forced_co2_recal_unlocked(target_ppm, correction)
     );

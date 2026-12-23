@@ -16,19 +16,19 @@ CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 
-# Tabla de particiones con dos slots de app (OTA)
+# Partition table with two app slots (OTA)
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 
-# Tick de 1ms: animaciones LVGL suaves
+# 1ms tick: smooth LVGL animations
 CONFIG_FREERTOS_HZ=1000
 
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 
-# TLS necesita RAM interna contigua; no la malgastemos en otras cosas
+# TLS needs contiguous internal memory; let's not waste it on other things
 CONFIG_MBEDTLS_SSL_MAX_CONTENT_LEN=8192
 
-# El servidor web sirve una pagina de config con varios campos
+# The web server serves a config page with several fields
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_HTTPD_MAX_URI_LEN=512
 

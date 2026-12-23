@@ -1,4 +1,3 @@
-
 #include "rtc_pcf85063.h"
 
 #include <stdbool.h>
@@ -44,8 +43,7 @@ static SemaphoreHandle_t s_mutex;
 // -----------------------------------------------------------------------------
 
 // Initialize the mutex before tasks start using the RTC.
-static esp_err_t ensure_mutex(void)
-{
+static esp_err_t ensure_mutex(void) {
     if (s_mutex != NULL) {
         return ESP_OK;
     }
@@ -84,8 +82,7 @@ static esp_err_t ensure_mutex(void)
 static esp_err_t read_regs_locked(
     uint8_t reg,
     uint8_t *data,
-    size_t len)
-{
+    size_t len) {
     if (s_dev == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -106,15 +103,13 @@ static esp_err_t read_regs_locked(
 
 static esp_err_t read_reg_locked(
     uint8_t reg,
-    uint8_t *value)
-{
+    uint8_t *value) {
     return read_regs_locked(reg, value, 1);
 }
 
 static esp_err_t write_reg_locked(
     uint8_t reg,
-    uint8_t value)
-{
+    uint8_t value) {
     if (s_dev == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -142,8 +137,7 @@ static bool bcd_to_dec(
     uint8_t raw,
     uint8_t mask,
     uint8_t max_value,
-    uint8_t *out)
-{
+    uint8_t *out) {
     if (out == NULL) {
         return false;
     }
@@ -157,7 +151,7 @@ static bool bcd_to_dec(
         return false;
     }
 
-    const uint8_t decoded = (uint8_t)(tens * 10 + units);
+    const uint8_t decoded = (uint8_t) (tens * 10 + units);
 
     if (decoded > max_value) {
         return false;
@@ -169,9 +163,8 @@ static bool bcd_to_dec(
 }
 
 // Encode a decimal value into BCD.
-static uint8_t dec_to_bcd(uint8_t value)
-{
-    return (uint8_t)(
+static uint8_t dec_to_bcd(uint8_t value) {
+    return (uint8_t) (
         ((value / 10) << 4) |
         (value % 10)
     );
@@ -181,13 +174,11 @@ static uint8_t dec_to_bcd(uint8_t value)
 // Calendar validation
 // -----------------------------------------------------------------------------
 
-static bool is_leap_year(int year)
-{
+static bool is_leap_year(int year) {
     return (year % 4) == 0;
 }
 
-static uint8_t days_in_month(int year, int month)
-{
+static uint8_t days_in_month(int year, int month) {
     static const uint8_t month_days[] = {
         31, 28, 31, 30, 31, 30,
         31, 31, 30, 31, 30, 31
@@ -216,8 +207,7 @@ static uint8_t days_in_month(int year, int month)
 static uint8_t calculate_weekday(
     int year,
     int month,
-    int day)
-{
+    int day) {
     static const int offsets[] = {
         0, 3, 2, 5, 0, 3,
         5, 1, 4, 6, 2, 4
@@ -227,7 +217,7 @@ static uint8_t calculate_weekday(
         year--;
     }
 
-    return (uint8_t)(
+    return (uint8_t) (
         (year +
          year / 4 -
          year / 100 +
@@ -240,23 +230,21 @@ static uint8_t calculate_weekday(
 static uint16_t calculate_yday(
     int year,
     int month,
-    int day)
-{
+    int day) {
     uint16_t result = 0;
 
     for (int i = 0; i < month; i++) {
         result += days_in_month(year, i);
     }
 
-    result += (uint16_t)(day - 1);
+    result += (uint16_t) (day - 1);
 
     return result;
 }
 
 // Validate the input struct tm.
 // Supported years are 2000..2099.
-static bool validate_time(const struct tm *t)
-{
+static bool validate_time(const struct tm *t) {
     if (t == NULL) {
         return false;
     }
@@ -300,8 +288,7 @@ static bool validate_time(const struct tm *t)
 // Device lifecycle
 // -----------------------------------------------------------------------------
 
-static esp_err_t remove_device_locked(void)
-{
+static esp_err_t remove_device_locked(void) {
     if (s_dev == NULL) {
         return ESP_OK;
     }
@@ -327,8 +314,7 @@ static esp_err_t remove_device_locked(void)
 // Initialization
 // -----------------------------------------------------------------------------
 
-esp_err_t rtc_pcf85063_init(i2c_master_bus_handle_t bus)
-{
+esp_err_t rtc_pcf85063_init(i2c_master_bus_handle_t bus) {
     if (bus == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -394,7 +380,7 @@ esp_err_t rtc_pcf85063_init(i2c_master_bus_handle_t bus)
     }
 
     const uint8_t updated_control1 =
-        control1 & (uint8_t)~CONTROL1_12_24;
+            control1 & (uint8_t) ~CONTROL1_12_24;
 
     if (updated_control1 != control1) {
         err = write_reg_locked(
@@ -423,8 +409,7 @@ esp_err_t rtc_pcf85063_init(i2c_master_bus_handle_t bus)
 
     return ESP_OK;
 
-fail:
-    {
+fail: {
         const esp_err_t original_err = err;
 
         esp_err_t cleanup_err = remove_device_locked();
@@ -443,8 +428,7 @@ fail:
 // Deinitialization
 // -----------------------------------------------------------------------------
 
-esp_err_t rtc_pcf85063_deinit(void)
-{
+esp_err_t rtc_pcf85063_deinit(void) {
     if (s_mutex == NULL) {
         return ESP_OK;
     }
@@ -466,8 +450,7 @@ esp_err_t rtc_pcf85063_deinit(void)
 // Read calendar
 // -----------------------------------------------------------------------------
 
-esp_err_t rtc_pcf85063_get(struct tm *out)
-{
+esp_err_t rtc_pcf85063_get(struct tm *out) {
     if (out == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -514,13 +497,13 @@ esp_err_t rtc_pcf85063_get(struct tm *out)
     uint8_t year;
 
     const bool valid =
-        bcd_to_dec(data[0], 0x7F, 59, &second) &&
-        bcd_to_dec(data[1], 0x7F, 59, &minute) &&
-        bcd_to_dec(data[2], 0x3F, 23, &hour) &&
-        bcd_to_dec(data[3], 0x3F, 31, &day) &&
-        (data[4] & 0x07) <= 6 &&
-        bcd_to_dec(data[5], 0x1F, 12, &month) &&
-        bcd_to_dec(data[6], 0xFF, 99, &year);
+            bcd_to_dec(data[0], 0x7F, 59, &second) &&
+            bcd_to_dec(data[1], 0x7F, 59, &minute) &&
+            bcd_to_dec(data[2], 0x3F, 23, &hour) &&
+            bcd_to_dec(data[3], 0x3F, 31, &day) &&
+            (data[4] & 0x07) <= 6 &&
+            bcd_to_dec(data[5], 0x1F, 12, &month) &&
+            bcd_to_dec(data[6], 0xFF, 99, &year);
 
     if (!valid || day == 0 || month == 0) {
         ESP_LOGE(TAG, "RTC returned invalid BCD calendar data");
@@ -561,8 +544,7 @@ esp_err_t rtc_pcf85063_get(struct tm *out)
 // Set calendar
 // -----------------------------------------------------------------------------
 
-esp_err_t rtc_pcf85063_set(const struct tm *t)
-{
+esp_err_t rtc_pcf85063_set(const struct tm *t) {
     if (!validate_time(t)) {
         ESP_LOGW(TAG, "Rejected invalid date or time");
         return ESP_ERR_INVALID_ARG;
@@ -581,16 +563,16 @@ esp_err_t rtc_pcf85063_set(const struct tm *t)
         REG_SECONDS,
 
         // OS = 0: request clearing the oscillator-stop flag.
-        dec_to_bcd((uint8_t)t->tm_sec),
+        dec_to_bcd((uint8_t) t->tm_sec),
 
-        dec_to_bcd((uint8_t)t->tm_min),
-        dec_to_bcd((uint8_t)t->tm_hour),
-        dec_to_bcd((uint8_t)t->tm_mday),
+        dec_to_bcd((uint8_t) t->tm_min),
+        dec_to_bcd((uint8_t) t->tm_hour),
+        dec_to_bcd((uint8_t) t->tm_mday),
 
         weekday,
 
-        dec_to_bcd((uint8_t)(t->tm_mon + 1)),
-        dec_to_bcd((uint8_t)(year - YEAR_BASE)),
+        dec_to_bcd((uint8_t) (t->tm_mon + 1)),
+        dec_to_bcd((uint8_t) (year - YEAR_BASE)),
     };
 
     RTC_LOCK();

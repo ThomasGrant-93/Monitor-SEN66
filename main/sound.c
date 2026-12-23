@@ -83,7 +83,15 @@ static i2c_master_dev_handle_t s_codec;
 static QueueHandle_t s_queue;
 static SemaphoreHandle_t s_mutex;
 
+// Audio *output* readiness: the ES8311 is configured and the notification
+// task is running. This is what sound_available() and sound_play() depend on.
 static volatile bool s_ready;
+
+// Shared I2S clock core readiness: the TX channel is enabled and therefore
+// generating MCLK/BCLK/WS. The ES7210 microphone needs only this, not the
+// ES8311, so it stays true even when the output codec fails.
+static volatile bool s_clocks_ready;
+
 static bool s_tx_enabled;
 static bool s_pa_configured;
 
@@ -450,6 +458,8 @@ static esp_err_t codec_init_locked(void) {
 // The TX channel may have been enabled. Disable it before deleting the
 // channel handles. The RX channel is not enabled by this module.
 static void cleanup_i2s(void) {
+    s_clocks_ready = false;
+
     if (s_tx_enabled && s_tx != NULL) {
         const esp_err_t err = i2s_channel_disable(s_tx);
 
@@ -493,7 +503,12 @@ static void cleanup_i2s(void) {
     }
 }
 
-static void cleanup_init(void) {
+// Release the audio *output* stage: the ES8311 codec, the notification queue
+// and the speaker amplifier GPIO.
+//
+// The shared I2S clock core is deliberately left untouched. The microphone
+// depends on it and it must survive an ES8311 failure.
+static void cleanup_output(void) {
     s_ready = false;
 
     // Never leave the external amplifier enabled after failed initialization.
@@ -505,8 +520,6 @@ static void cleanup_init(void) {
         vQueueDelete(s_queue);
         s_queue = NULL;
     }
-
-    cleanup_i2s();
 
     if (s_codec != NULL) {
         const esp_err_t err = i2c_master_bus_rm_device(s_codec);
@@ -526,6 +539,14 @@ static void cleanup_init(void) {
         gpio_reset_pin(BOARD_I2S_PIN_PA_EN);
         s_pa_configured = false;
     }
+}
+
+// Release every resource owned by this module, including the shared I2S
+// clock core. Only used when the clock core itself could not be brought up.
+static void cleanup_init(void) {
+    cleanup_output();
+
+    cleanup_i2s();
 }
 
 // -----------------------------------------------------------------------------
@@ -781,62 +802,21 @@ static void sound_task(void *arg) {
 }
 
 // -----------------------------------------------------------------------------
-// Initialization
+// Shared I2S clock core
+// -----------------------------------------------------------------------------
+//
+// The TX channel is the clock master of the full-duplex pair: it generates
+// MCLK, BCLK and WS for both directions. The ES8311 needs them to emit sound,
+// and the ES7210 microphone needs them to capture. They are therefore created
+// and enabled independently of the output codec.
 // -----------------------------------------------------------------------------
 
-esp_err_t sound_init(i2c_master_bus_handle_t bus) {
-    if (bus == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    if (s_ready) {
-        return ESP_OK;
-    }
-
-    esp_err_t err = ensure_mutex();
-
-    if (err != ESP_OK) {
-        return err;
-    }
-
-    SOUND_LOCK();
-
-    // Clean up resources left from a previous unsuccessful initialization.
-    cleanup_init();
-
-    // -------------------------------------------------------------------------
-    // Speaker amplifier GPIO
-    // -------------------------------------------------------------------------
-
-    const gpio_config_t pa_cfg = {
-        .pin_bit_mask = 1ULL << BOARD_I2S_PIN_PA_EN,
-        .mode = GPIO_MODE_OUTPUT,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
-    };
-
-    err = gpio_config(&pa_cfg);
-
-    if (err != ESP_OK) {
-        goto fail;
-    }
-
-    s_pa_configured = true;
-
-    err = gpio_set_level(
-        BOARD_I2S_PIN_PA_EN,
-        0
-    );
-
-    if (err != ESP_OK) {
-        goto fail;
-    }
-
-    // -------------------------------------------------------------------------
-    // I2S channels
-    // -------------------------------------------------------------------------
-
+// Create the full-duplex I2S channels and configure them.
+//
+// No clocks are generated yet: the channels are only enabled later, so the
+// success path keeps the original ordering in which the ES8311 is configured
+// before MCLK starts.
+static esp_err_t clock_core_create(void) {
     i2s_chan_config_t chan_cfg =
             I2S_CHANNEL_DEFAULT_CONFIG(
                 I2S_NUM_0,
@@ -844,10 +824,9 @@ esp_err_t sound_init(i2c_master_bus_handle_t bus) {
             );
 
     // Keep clocks active when no audio samples are queued.
-    // The TX channel is also the clock source for the shared microphone codec.
     chan_cfg.auto_clear = true;
 
-    err = i2s_new_channel(
+    esp_err_t err = i2s_new_channel(
         &chan_cfg,
         &s_tx,
         &s_rx
@@ -859,7 +838,7 @@ esp_err_t sound_init(i2c_master_bus_handle_t bus) {
             "Failed to create I2S channels: %s",
             esp_err_to_name(err)
         );
-        goto fail;
+        return err;
     }
 
     i2s_std_config_t tx_cfg = {
@@ -892,20 +871,13 @@ esp_err_t sound_init(i2c_master_bus_handle_t bus) {
             "Failed to initialize I2S TX: %s",
             esp_err_to_name(err)
         );
-        goto fail;
+        cleanup_i2s();
+        return err;
     }
 
-    // The ES7210 microphone provides two slots.
-    // The RX channel shares the same physical clocks with the TX channel.
+    // The ES7210 microphone captures on the same physical buses and shares the
+    // clocks generated by the TX channel.
     i2s_std_config_t rx_cfg = tx_cfg;
-
-    const i2s_std_slot_config_t slot_cfg =
-            I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
-                I2S_DATA_BIT_WIDTH_16BIT,
-                I2S_SLOT_MODE_MONO
-            );
-
-    tx_cfg.slot_cfg = slot_cfg;
 
     rx_cfg.gpio_cfg.dout = I2S_GPIO_UNUSED;
     rx_cfg.gpio_cfg.din = BOARD_I2S_PIN_DIN;
@@ -921,23 +893,49 @@ esp_err_t sound_init(i2c_master_bus_handle_t bus) {
             "Failed to initialize I2S RX: %s",
             esp_err_to_name(err)
         );
-        goto fail;
+        cleanup_i2s();
+        return err;
     }
 
     // RX is intentionally not enabled here.
     // mic.c controls its activation and audio capture lifecycle.
+    return ESP_OK;
+}
 
-    // -------------------------------------------------------------------------
-    // ES8311 I2C device
-    // -------------------------------------------------------------------------
+// Start the shared clocks. Marks the clock core ready.
+static esp_err_t clock_core_enable(void) {
+    if (s_clocks_ready) {
+        return ESP_OK;
+    }
 
+    const esp_err_t err = i2s_channel_enable(s_tx);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(
+            TAG,
+            "Failed to enable I2S TX: %s",
+            esp_err_to_name(err)
+        );
+        return err;
+    }
+
+    s_tx_enabled = true;
+    s_clocks_ready = true;
+
+    return ESP_OK;
+}
+
+// Register and configure the ES8311 output codec on the board I2C bus.
+//
+// Must be called while holding s_mutex.
+static esp_err_t output_codec_init(i2c_master_bus_handle_t bus) {
     const i2c_device_config_t codec_cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = ES8311_ADDR,
         .scl_speed_hz = 400000,
     };
 
-    err = i2c_master_bus_add_device(
+    esp_err_t err = i2c_master_bus_add_device(
         bus,
         &codec_cfg,
         &s_codec
@@ -949,7 +947,7 @@ esp_err_t sound_init(i2c_master_bus_handle_t bus) {
             "Failed to register ES8311: %s",
             esp_err_to_name(err)
         );
-        goto fail;
+        return err;
     }
 
     uint8_t chip_id = 0;
@@ -965,9 +963,7 @@ esp_err_t sound_init(i2c_master_bus_handle_t bus) {
             "ES8311 does not respond at 0x%02X",
             ES8311_ADDR
         );
-
-        err = ESP_ERR_NOT_FOUND;
-        goto fail;
+        return ESP_ERR_NOT_FOUND;
     }
 
     ESP_LOGI(
@@ -975,10 +971,6 @@ esp_err_t sound_init(i2c_master_bus_handle_t bus) {
         "ES8311 detected (chip ID 0x%02X)",
         chip_id
     );
-
-    // -------------------------------------------------------------------------
-    // Codec configuration
-    // -------------------------------------------------------------------------
 
     err = codec_init_locked();
 
@@ -988,7 +980,7 @@ esp_err_t sound_init(i2c_master_bus_handle_t bus) {
             "ES8311 initialization failed: %s",
             esp_err_to_name(err)
         );
-        goto fail;
+        return err;
     }
 
     // Apply the volume configured before initialization.
@@ -1000,6 +992,97 @@ esp_err_t sound_init(i2c_master_bus_handle_t bus) {
             "Failed to configure initial volume: %s",
             esp_err_to_name(err)
         );
+        return err;
+    }
+
+    return ESP_OK;
+}
+
+// -----------------------------------------------------------------------------
+// Initialization
+// -----------------------------------------------------------------------------
+
+esp_err_t sound_init(i2c_master_bus_handle_t bus) {
+    if (bus == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (s_ready) {
+        return ESP_OK;
+    }
+
+    esp_err_t err = ensure_mutex();
+
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    SOUND_LOCK();
+
+    // Clean up resources left from a previous unsuccessful initialization.
+    // An already running clock core must be preserved: it is shared with the
+    // microphone, which does not need the ES8311 at all.
+    if (s_clocks_ready) {
+        cleanup_output();
+    } else {
+        cleanup_init();
+    }
+
+    // -------------------------------------------------------------------------
+    // Shared I2S channels
+    // -------------------------------------------------------------------------
+    //
+    // Created first and independently of the output stage. The TX channel is
+    // the clock master that the ES7210 microphone depends on, so microphone
+    // capture must not be blocked by the speaker codec or the amplifier GPIO.
+
+    if (!s_clocks_ready) {
+        err = clock_core_create();
+
+        if (err != ESP_OK) {
+            goto fail;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Speaker amplifier GPIO
+    // -------------------------------------------------------------------------
+
+    const gpio_config_t pa_cfg = {
+        .pin_bit_mask = 1ULL << BOARD_I2S_PIN_PA_EN,
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+
+    err = gpio_config(&pa_cfg);
+
+    if (err != ESP_OK) {
+        goto fail;
+    }
+
+    s_pa_configured = true;
+
+    err = gpio_set_level(
+        BOARD_I2S_PIN_PA_EN,
+        0
+    );
+
+    if (err != ESP_OK) {
+        goto fail;
+    }
+
+    // -------------------------------------------------------------------------
+    // ES8311 output codec
+    // -------------------------------------------------------------------------
+
+    err = output_codec_init(bus);
+
+    if (err != ESP_OK) {
+        // Audible notifications are unavailable. The shared clock core is
+        // independent of the ES8311 and must survive so that microphone
+        // capture keeps working.
         goto fail;
     }
 
@@ -1019,21 +1102,18 @@ esp_err_t sound_init(i2c_master_bus_handle_t bus) {
     }
 
     // -------------------------------------------------------------------------
-    // Enable TX clock generation
+    // Enable the shared clocks
     // -------------------------------------------------------------------------
+    //
+    // Everything needed by the microphone is in place from here on, so the
+    // clocks are started even if the notification task below cannot be
+    // created.
 
-    err = i2s_channel_enable(s_tx);
+    err = clock_core_enable();
 
     if (err != ESP_OK) {
-        ESP_LOGE(
-            TAG,
-            "Failed to enable I2S TX: %s",
-            esp_err_to_name(err)
-        );
         goto fail;
     }
-
-    s_tx_enabled = true;
 
     // -------------------------------------------------------------------------
     // Notification task
@@ -1069,7 +1149,25 @@ esp_err_t sound_init(i2c_master_bus_handle_t bus) {
     return ESP_OK;
 
 fail:
-    cleanup_init();
+    if (s_tx != NULL) {
+        // The shared I2S channels were created, so microphone capture can
+        // survive an output-stage failure. Discard only the output stage and
+        // make sure the clocks the microphone needs are actually running.
+        cleanup_output();
+
+        if (clock_core_enable() == ESP_OK) {
+            ESP_LOGW(
+                TAG,
+                "Audio output unavailable (%s); shared I2S clocks kept for the microphone",
+                esp_err_to_name(err)
+            );
+        } else {
+            // Without clocks neither output nor capture can work.
+            cleanup_init();
+        }
+    } else {
+        cleanup_init();
+    }
 
     SOUND_UNLOCK();
 
@@ -1084,8 +1182,12 @@ bool sound_available(void) {
     return s_ready;
 }
 
+bool sound_clocks_ready(void) {
+    return s_clocks_ready;
+}
+
 i2s_chan_handle_t sound_i2s_rx(void) {
-    return s_ready ? s_rx : NULL;
+    return s_clocks_ready ? s_rx : NULL;
 }
 
 void sound_play(sound_effect_t fx) {

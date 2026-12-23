@@ -4,4 +4,4 @@ otadata,    data, ota,     0xf000,   0x2000,
 phy_init,   data, phy,     0x11000,  0x1000,
 ota_0,      app,  ota_0,   0x20000,  0x400000,
 ota_1,      app,  ota_1,   0x420000, 0x400000,
-# Quedan ~8MB libres al final del flash de 16MB para crecer (assets, logs).
+# ~8MB remain free at the end of the 16MB flash to grow (assets, logs).

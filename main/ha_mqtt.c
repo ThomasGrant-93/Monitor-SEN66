@@ -84,8 +84,7 @@ static unsigned s_puback_next;
 /* Small synchronization helpers                                              */
 /* -------------------------------------------------------------------------- */
 
-static bool api_mutex_init(void)
-{
+static bool api_mutex_init(void) {
     /* ha_mqtt_start() is called once by app_main before the sensor task starts. */
     if (s_api_mutex != NULL) {
         return true;
@@ -100,21 +99,18 @@ static bool api_mutex_init(void)
     return true;
 }
 
-static bool api_lock(TickType_t timeout)
-{
+static bool api_lock(TickType_t timeout) {
     return s_api_mutex != NULL &&
            xSemaphoreTake(s_api_mutex, timeout) == pdTRUE;
 }
 
-static void api_unlock(void)
-{
+static void api_unlock(void) {
     if (s_api_mutex != NULL) {
-        (void)xSemaphoreGive(s_api_mutex);
+        (void) xSemaphoreGive(s_api_mutex);
     }
 }
 
-static bool state_is_connected(void)
-{
+static bool state_is_connected(void) {
     bool value;
 
     portENTER_CRITICAL(&s_state_mux);
@@ -124,8 +120,7 @@ static bool state_is_connected(void)
     return value;
 }
 
-static bool state_is_available(void)
-{
+static bool state_is_available(void) {
     bool value;
 
     portENTER_CRITICAL(&s_state_mux);
@@ -135,8 +130,7 @@ static bool state_is_available(void)
     return value;
 }
 
-static void state_set_connected(bool connected)
-{
+static void state_set_connected(bool connected) {
     portENTER_CRITICAL(&s_state_mux);
 
     s_connected = connected;
@@ -156,8 +150,7 @@ static void state_set_connected(bool connected)
     portEXIT_CRITICAL(&s_state_mux);
 }
 
-static void state_set_available(bool available)
-{
+static void state_set_available(bool available) {
     portENTER_CRITICAL(&s_state_mux);
 
     if (s_available != available) {
@@ -169,8 +162,7 @@ static void state_set_available(bool available)
     portEXIT_CRITICAL(&s_state_mux);
 }
 
-static bool state_claim_discovery(void)
-{
+static bool state_claim_discovery(void) {
     bool claimed = false;
 
     portENTER_CRITICAL(&s_state_mux);
@@ -185,8 +177,7 @@ static bool state_claim_discovery(void)
     return claimed;
 }
 
-static void state_finish_discovery(bool success)
-{
+static void state_finish_discovery(bool success) {
     portENTER_CRITICAL(&s_state_mux);
     /* A disconnect may race with discovery enqueueing. Never mark discovery
      * complete for a connection that disappeared during publication.
@@ -196,8 +187,7 @@ static void state_finish_discovery(bool success)
     portEXIT_CRITICAL(&s_state_mux);
 }
 
-static bool state_discovery_pending(void)
-{
+static bool state_discovery_pending(void) {
     bool pending;
 
     portENTER_CRITICAL(&s_state_mux);
@@ -207,16 +197,14 @@ static bool state_discovery_pending(void)
     return pending;
 }
 
-static void battery_presence_set(bool known, bool present)
-{
+static void battery_presence_set(bool known, bool present) {
     portENTER_CRITICAL(&s_state_mux);
     s_battery_presence_known = known;
     s_battery_present = present;
     portEXIT_CRITICAL(&s_state_mux);
 }
 
-static void battery_presence_get(bool *known, bool *present)
-{
+static void battery_presence_get(bool *known, bool *present) {
     portENTER_CRITICAL(&s_state_mux);
     if (known != NULL) {
         *known = s_battery_presence_known;
@@ -236,8 +224,7 @@ static int mqtt_enqueue_raw(
     const char *topic,
     const char *payload,
     int payload_len,
-    bool retain)
-{
+    bool retain) {
     if (client == NULL || topic == NULL || payload_len < 0 ||
         (payload == NULL && payload_len != 0)) {
         return -1;
@@ -276,8 +263,7 @@ static int mqtt_enqueue_text(
     esp_mqtt_client_handle_t client,
     const char *topic,
     const char *payload,
-    bool retain)
-{
+    bool retain) {
     if (payload == NULL) {
         return mqtt_enqueue_raw(client, topic, "", 0, retain);
     }
@@ -288,15 +274,14 @@ static int mqtt_enqueue_text(
         return -1;
     }
 
-    return mqtt_enqueue_raw(client, topic, payload, (int)len, retain);
+    return mqtt_enqueue_raw(client, topic, payload, (int) len, retain);
 }
 
 static bool mqtt_publish_json(
     esp_mqtt_client_handle_t client,
     const char *topic,
     cJSON *root,
-    bool retain)
-{
+    bool retain) {
     if (root == NULL) {
         return false;
     }
@@ -320,8 +305,7 @@ static bool mqtt_publish_json(
 /* Availability                                                               */
 /* -------------------------------------------------------------------------- */
 
-static bool publish_availability_if_dirty(esp_mqtt_client_handle_t client)
-{
+static bool publish_availability_if_dirty(esp_mqtt_client_handle_t client) {
     bool connected;
     bool available;
     bool dirty;
@@ -361,26 +345,22 @@ static bool publish_availability_if_dirty(esp_mqtt_client_handle_t client)
 /* JSON helpers                                                               */
 /* -------------------------------------------------------------------------- */
 
-static bool json_add_string(cJSON *object, const char *key, const char *value)
-{
+static bool json_add_string(cJSON *object, const char *key, const char *value) {
     return object != NULL && key != NULL && value != NULL &&
            cJSON_AddStringToObject(object, key, value) != NULL;
 }
 
-static bool json_add_number(cJSON *object, const char *key, double value)
-{
+static bool json_add_number(cJSON *object, const char *key, double value) {
     return object != NULL && key != NULL && isfinite(value) &&
            cJSON_AddNumberToObject(object, key, value) != NULL;
 }
 
-static bool json_add_bool(cJSON *object, const char *key, bool value)
-{
+static bool json_add_bool(cJSON *object, const char *key, bool value) {
     return object != NULL && key != NULL &&
            cJSON_AddBoolToObject(object, key, value) != NULL;
 }
 
-static bool json_add_device(cJSON *root)
-{
+static bool json_add_device(cJSON *root) {
     if (root == NULL || s_device_id[0] == '\0') {
         return false;
     }
@@ -419,8 +399,7 @@ static bool build_discovery_topic(
     char *out,
     size_t out_size,
     const char *component,
-    const char *key)
-{
+    const char *key) {
     if (out == NULL || out_size == 0 || component == NULL || key == NULL ||
         s_settings.mqtt_prefix[0] == '\0' || s_device_id[0] == '\0') {
         return false;
@@ -440,7 +419,7 @@ static bool build_discovery_topic(
     }
 
     for (size_t i = 0; i < prefix_len; i++) {
-        const unsigned char ch = (unsigned char)s_settings.mqtt_prefix[i];
+        const unsigned char ch = (unsigned char) s_settings.mqtt_prefix[i];
         if (ch == '+' || ch == '#' || ch < 0x20U || ch == 0x7fU) {
             ESP_LOGE(TAG, "Invalid MQTT discovery prefix");
             return false;
@@ -451,42 +430,39 @@ static bool build_discovery_topic(
         out,
         out_size,
         "%.*s/%s/%s/%s/config",
-        (int)prefix_len,
+        (int) prefix_len,
         s_settings.mqtt_prefix,
         component,
         s_device_id,
         key
     );
 
-    return written > 0 && (size_t)written < out_size;
+    return written > 0 && (size_t) written < out_size;
 }
 
-static bool build_unique_id(char *out, size_t out_size, const char *key)
-{
+static bool build_unique_id(char *out, size_t out_size, const char *key) {
     if (out == NULL || out_size == 0 || key == NULL || s_device_id[0] == '\0') {
         return false;
     }
 
     const int written = snprintf(out, out_size, "%s_%s", s_device_id, key);
-    return written > 0 && (size_t)written < out_size;
+    return written > 0 && (size_t) written < out_size;
 }
 
-static bool build_value_template(char *out, size_t out_size, const char *key)
-{
+static bool build_value_template(char *out, size_t out_size, const char *key) {
     if (out == NULL || out_size == 0 || key == NULL) {
         return false;
     }
 
     const int written = snprintf(out, out_size, "{{ value_json.%s }}", key);
-    return written > 0 && (size_t)written < out_size;
+    return written > 0 && (size_t) written < out_size;
 }
 
 /* -------------------------------------------------------------------------- */
 /* Home Assistant metadata                                                   */
 /* -------------------------------------------------------------------------- */
 
-static const char *metric_device_class(air_metric_t metric)
-{
+static const char *metric_device_class(air_metric_t metric) {
     switch (metric) {
         case AIR_PM1: return "pm1";
         case AIR_PM25: return "pm25";
@@ -500,8 +476,7 @@ static const char *metric_device_class(air_metric_t metric)
     }
 }
 
-static const char *metric_icon(air_metric_t metric)
-{
+static const char *metric_icon(air_metric_t metric) {
     switch (metric) {
         case AIR_VOC: return "mdi:air-filter";
         case AIR_NOX: return "mdi:molecule";
@@ -525,8 +500,7 @@ static bool publish_sensor_discovery(
     const char *state_class,
     const char *entity_category,
     const char *icon,
-    int suggested_precision)
-{
+    int suggested_precision) {
     if (client == NULL || component == NULL || key == NULL || name == NULL ||
         value_template == NULL) {
         return false;
@@ -546,13 +520,13 @@ static bool publish_sensor_discovery(
     }
 
     bool ok =
-        json_add_string(root, "name", name) &&
-        json_add_string(root, "uniq_id", unique_id) &&
-        json_add_string(root, "stat_t", s_state_topic) &&
-        json_add_string(root, "avty_t", s_avty_topic) &&
-        json_add_string(root, "pl_avail", "online") &&
-        json_add_string(root, "pl_not_avail", "offline") &&
-        json_add_string(root, "val_tpl", value_template);
+            json_add_string(root, "name", name) &&
+            json_add_string(root, "uniq_id", unique_id) &&
+            json_add_string(root, "stat_t", s_state_topic) &&
+            json_add_string(root, "avty_t", s_avty_topic) &&
+            json_add_string(root, "pl_avail", "online") &&
+            json_add_string(root, "pl_not_avail", "offline") &&
+            json_add_string(root, "val_tpl", value_template);
 
     if (ok && unit != NULL && unit[0] != '\0') {
         ok = json_add_string(root, "unit_of_meas", unit);
@@ -587,8 +561,7 @@ static bool publish_sensor_discovery(
 
 static bool publish_metric_discovery(
     esp_mqtt_client_handle_t client,
-    air_metric_t metric)
-{
+    air_metric_t metric) {
     const char *key = air_metric_key(metric);
     if (key == NULL || key[0] == '\0') {
         return false;
@@ -614,13 +587,12 @@ static bool publish_metric_discovery(
     );
 }
 
-static bool publish_extra_discovery(esp_mqtt_client_handle_t client)
-{
+static bool publish_extra_discovery(esp_mqtt_client_handle_t client) {
     const bool level_ok = publish_sensor_discovery(
         client,
         "sensor",
         "level",
-        "Calidad del aire",
+        "Air quality",
         "{{ value_json.level }}",
         NULL,
         NULL,
@@ -667,7 +639,7 @@ static const battery_entity_t s_battery_entities[] = {
     {
         .component = "sensor",
         .key = "battery",
-        .name = "Batería",
+        .name = "Battery",
         .value_template = "{{ value_json.bat }}",
         .unit = "%",
         .device_class = "battery",
@@ -676,7 +648,7 @@ static const battery_entity_t s_battery_entities[] = {
     {
         .component = "sensor",
         .key = "bat_mv",
-        .name = "Tensión de batería",
+        .name = "Battery voltage",
         .value_template = "{{ value_json.bat_mv }}",
         .unit = "mV",
         .device_class = "voltage",
@@ -685,7 +657,7 @@ static const battery_entity_t s_battery_entities[] = {
     {
         .component = "binary_sensor",
         .key = "charging",
-        .name = "Cargando",
+        .name = "Charging",
         .value_template = "{{ 'ON' if value_json.charging else 'OFF' }}",
         .device_class = "battery_charging",
         .payload_on = "ON",
@@ -694,7 +666,7 @@ static const battery_entity_t s_battery_entities[] = {
     {
         .component = "binary_sensor",
         .key = "usb",
-        .name = "Alimentación USB",
+        .name = "USB power",
         .value_template = "{{ 'ON' if value_json.usb else 'OFF' }}",
         .device_class = "plug",
         .payload_on = "ON",
@@ -704,8 +676,7 @@ static const battery_entity_t s_battery_entities[] = {
 
 static bool publish_battery_entity(
     esp_mqtt_client_handle_t client,
-    const battery_entity_t *entity)
-{
+    const battery_entity_t *entity) {
     if (client == NULL || entity == NULL) {
         return false;
     }
@@ -724,14 +695,14 @@ static bool publish_battery_entity(
     }
 
     bool ok =
-        json_add_string(root, "name", entity->name) &&
-        json_add_string(root, "uniq_id", unique_id) &&
-        json_add_string(root, "stat_t", s_state_topic) &&
-        json_add_string(root, "avty_t", s_avty_topic) &&
-        json_add_string(root, "pl_avail", "online") &&
-        json_add_string(root, "pl_not_avail", "offline") &&
-        json_add_string(root, "val_tpl", entity->value_template) &&
-        json_add_string(root, "ent_cat", "diagnostic");
+            json_add_string(root, "name", entity->name) &&
+            json_add_string(root, "uniq_id", unique_id) &&
+            json_add_string(root, "stat_t", s_state_topic) &&
+            json_add_string(root, "avty_t", s_avty_topic) &&
+            json_add_string(root, "pl_avail", "online") &&
+            json_add_string(root, "pl_not_avail", "offline") &&
+            json_add_string(root, "val_tpl", entity->value_template) &&
+            json_add_string(root, "ent_cat", "diagnostic");
 
     if (ok && entity->unit != NULL) {
         ok = json_add_string(root, "unit_of_meas", entity->unit);
@@ -763,8 +734,7 @@ static bool publish_battery_entity(
 
 static bool clear_battery_entity(
     esp_mqtt_client_handle_t client,
-    const battery_entity_t *entity)
-{
+    const battery_entity_t *entity) {
     char topic[HA_MQTT_TOPIC_MAX];
 
     if (entity == NULL ||
@@ -777,8 +747,7 @@ static bool clear_battery_entity(
 
 static bool publish_battery_discovery(
     esp_mqtt_client_handle_t client,
-    bool present)
-{
+    bool present) {
     bool success = true;
 
     for (size_t i = 0;
@@ -809,8 +778,7 @@ typedef struct {
 /* Read the PMU before taking the MQTT API mutex. PMU access may perform I2C
  * transactions and must not hold up unrelated MQTT operations.
  */
-static battery_snapshot_t battery_snapshot_read(void)
-{
+static battery_snapshot_t battery_snapshot_read(void) {
     battery_snapshot_t snapshot = {0};
 
     if (!pmu_available()) {
@@ -830,8 +798,7 @@ static battery_snapshot_t battery_snapshot_read(void)
 
 static void refresh_battery_discovery(
     esp_mqtt_client_handle_t client,
-    const battery_snapshot_t *battery)
-{
+    const battery_snapshot_t *battery) {
     if (client == NULL || battery == NULL || !battery->known ||
         s_settings.mqtt_prefix[0] == '\0') {
         return;
@@ -860,8 +827,7 @@ static void refresh_battery_discovery(
 /* Discovery publication                                                      */
 /* -------------------------------------------------------------------------- */
 
-static bool publish_all_discovery(esp_mqtt_client_handle_t client)
-{
+static bool publish_all_discovery(esp_mqtt_client_handle_t client) {
     if (s_settings.mqtt_prefix[0] == '\0') {
         ESP_LOGI(TAG, "Home Assistant discovery disabled (empty prefix)");
         battery_presence_set(false, false);
@@ -875,7 +841,7 @@ static bool publish_all_discovery(esp_mqtt_client_handle_t client)
     bool success = true;
 
     for (int metric = 0; metric < AIR_METRIC_COUNT; metric++) {
-        if (!publish_metric_discovery(client, (air_metric_t)metric)) {
+        if (!publish_metric_discovery(client, (air_metric_t) metric)) {
             ESP_LOGW(TAG, "Discovery enqueue failed for metric %d", metric);
             success = false;
         }
@@ -890,8 +856,7 @@ static bool publish_all_discovery(esp_mqtt_client_handle_t client)
     return success;
 }
 
-static void discovery_try_pending(esp_mqtt_client_handle_t client)
-{
+static void discovery_try_pending(esp_mqtt_client_handle_t client) {
     if (!state_claim_discovery()) {
         return;
     }
@@ -904,32 +869,29 @@ static void discovery_try_pending(esp_mqtt_client_handle_t client)
 /* PUBACK history for graceful shutdown                                       */
 /* -------------------------------------------------------------------------- */
 
-static void puback_history_clear(void)
-{
+static void puback_history_clear(void) {
     portENTER_CRITICAL(&s_state_mux);
     memset(s_puback_ids, 0xff, sizeof(s_puback_ids));
     s_puback_next = 0;
     portEXIT_CRITICAL(&s_state_mux);
 
     if (s_events != NULL) {
-        (void)xEventGroupClearBits(s_events, HA_MQTT_PUBACK_EVENT);
+        (void) xEventGroupClearBits(s_events, HA_MQTT_PUBACK_EVENT);
     }
 }
 
-static void puback_record(int message_id)
-{
+static void puback_record(int message_id) {
     portENTER_CRITICAL(&s_state_mux);
     s_puback_ids[s_puback_next] = message_id;
     s_puback_next = (s_puback_next + 1U) % HA_MQTT_PUBACK_HISTORY;
     portEXIT_CRITICAL(&s_state_mux);
 
     if (s_events != NULL) {
-        (void)xEventGroupSetBits(s_events, HA_MQTT_PUBACK_EVENT);
+        (void) xEventGroupSetBits(s_events, HA_MQTT_PUBACK_EVENT);
     }
 }
 
-static bool puback_seen(int message_id)
-{
+static bool puback_seen(int message_id) {
     bool found = false;
 
     portENTER_CRITICAL(&s_state_mux);
@@ -944,8 +906,7 @@ static bool puback_seen(int message_id)
     return found;
 }
 
-static bool wait_for_puback(int message_id, TickType_t timeout)
-{
+static bool wait_for_puback(int message_id, TickType_t timeout) {
     if (message_id < 0 || s_events == NULL) {
         return false;
     }
@@ -963,7 +924,7 @@ static bool wait_for_puback(int message_id, TickType_t timeout)
         }
 
         const TickType_t remaining = timeout - elapsed;
-        (void)xEventGroupWaitBits(
+        (void) xEventGroupWaitBits(
             s_events,
             HA_MQTT_PUBACK_EVENT,
             pdTRUE,
@@ -981,25 +942,24 @@ static void mqtt_event(
     void *arg,
     esp_event_base_t base,
     int32_t id,
-    void *data)
-{
-    (void)base;
+    void *data) {
+    (void) base;
 
     /* The event argument is the client instance. Avoid reading the mutable
      * global s_client from the MQTT task while another task stops the client.
      */
-    esp_mqtt_client_handle_t client = (esp_mqtt_client_handle_t)arg;
-    const esp_mqtt_event_handle_t event = (esp_mqtt_event_handle_t)data;
+    esp_mqtt_client_handle_t client = (esp_mqtt_client_handle_t) arg;
+    const esp_mqtt_event_handle_t event = (esp_mqtt_event_handle_t) data;
 
     if (client == NULL) {
         return;
     }
 
-    switch ((esp_mqtt_event_id_t)id) {
+    switch ((esp_mqtt_event_id_t) id) {
         case MQTT_EVENT_CONNECTED:
             state_set_connected(true);
             ESP_LOGI(TAG, "Connected to MQTT broker");
-            (void)publish_availability_if_dirty(client);
+            (void) publish_availability_if_dirty(client);
             discovery_try_pending(client);
             break;
 
@@ -1015,7 +975,7 @@ static void mqtt_event(
             /* An outbox-full availability message remains dirty. Retry it
              * when an earlier QoS 1 message is acknowledged and frees space.
              */
-            (void)publish_availability_if_dirty(client);
+            (void) publish_availability_if_dirty(client);
             break;
 
         case MQTT_EVENT_ERROR:
@@ -1035,8 +995,7 @@ static void mqtt_event(
 /* Public API: start / stop / status                                          */
 /* -------------------------------------------------------------------------- */
 
-void ha_mqtt_start(void)
-{
+void ha_mqtt_start(void) {
     settings_t cfg;
     esp_err_t err = settings_snapshot(&cfg);
     if (err != ESP_OK) {
@@ -1071,7 +1030,7 @@ void ha_mqtt_start(void)
     }
 
     const int id_len = snprintf(s_device_id, sizeof(s_device_id), "%s", device_id);
-    if (id_len <= 0 || (size_t)id_len >= sizeof(s_device_id)) {
+    if (id_len <= 0 || (size_t) id_len >= sizeof(s_device_id)) {
         ESP_LOGE(TAG, "Device ID is too long");
         s_device_id[0] = '\0';
         api_unlock();
@@ -1081,14 +1040,14 @@ void ha_mqtt_start(void)
     s_settings = cfg;
 
     int written = snprintf(s_state_topic, sizeof(s_state_topic), "%s/state", s_device_id);
-    if (written <= 0 || (size_t)written >= sizeof(s_state_topic)) {
+    if (written <= 0 || (size_t) written >= sizeof(s_state_topic)) {
         ESP_LOGE(TAG, "State topic is too long");
         api_unlock();
         return;
     }
 
     written = snprintf(s_avty_topic, sizeof(s_avty_topic), "%s/status", s_device_id);
-    if (written <= 0 || (size_t)written >= sizeof(s_avty_topic)) {
+    if (written <= 0 || (size_t) written >= sizeof(s_avty_topic)) {
         ESP_LOGE(TAG, "Availability topic is too long");
         api_unlock();
         return;
@@ -1108,9 +1067,9 @@ void ha_mqtt_start(void)
     const esp_mqtt_client_config_t mqtt_cfg = {
         .broker.address.uri = s_settings.mqtt_uri,
         .credentials.username =
-            s_settings.mqtt_user[0] ? s_settings.mqtt_user : NULL,
+        s_settings.mqtt_user[0] ? s_settings.mqtt_user : NULL,
         .credentials.authentication.password =
-            s_settings.mqtt_pass[0] ? s_settings.mqtt_pass : NULL,
+        s_settings.mqtt_pass[0] ? s_settings.mqtt_pass : NULL,
         .credentials.client_id = s_device_id,
         .session.last_will = {
             .topic = s_avty_topic,
@@ -1159,8 +1118,7 @@ void ha_mqtt_start(void)
     api_unlock();
 }
 
-void ha_mqtt_stop(void)
-{
+void ha_mqtt_stop(void) {
     if (s_api_mutex == NULL || !api_lock(portMAX_DELAY)) {
         return;
     }
@@ -1213,8 +1171,7 @@ void ha_mqtt_stop(void)
     api_unlock();
 }
 
-bool ha_mqtt_connected(void)
-{
+bool ha_mqtt_connected(void) {
     return state_is_connected();
 }
 
@@ -1222,8 +1179,7 @@ bool ha_mqtt_connected(void)
 /* Public API: availability                                                   */
 /* -------------------------------------------------------------------------- */
 
-void ha_mqtt_set_available(bool available)
-{
+void ha_mqtt_set_available(bool available) {
     state_set_available(available);
 
     /* Do not drop a state transition because the API mutex was briefly busy.
@@ -1236,7 +1192,7 @@ void ha_mqtt_set_available(bool available)
 
     esp_mqtt_client_handle_t client = s_client;
     if (client != NULL) {
-        (void)publish_availability_if_dirty(client);
+        (void) publish_availability_if_dirty(client);
     }
 
     api_unlock();
@@ -1246,8 +1202,7 @@ void ha_mqtt_set_available(bool available)
 /* Measurement JSON                                                           */
 /* -------------------------------------------------------------------------- */
 
-static double metric_round(float value, int decimals)
-{
+static double metric_round(float value, int decimals) {
     static const double factors[] = {1.0, 10.0, 100.0, 1000.0};
 
     if (decimals < 0) {
@@ -1257,18 +1212,17 @@ static double metric_round(float value, int decimals)
     }
 
     const double factor = factors[decimals];
-    return round((double)value * factor) / factor;
+    return round((double) value * factor) / factor;
 }
 
-static bool add_measurements(cJSON *root, const air_sample_t *sample)
-{
+static bool add_measurements(cJSON *root, const air_sample_t *sample) {
     for (int m = 0; m < AIR_METRIC_COUNT; m++) {
         const float value = sample->v[m];
         if (!isfinite(value)) {
             continue;
         }
 
-        const air_metric_t metric = (air_metric_t)m;
+        const air_metric_t metric = (air_metric_t) m;
         const char *key = air_metric_key(metric);
         if (key == NULL || key[0] == '\0') {
             continue;
@@ -1284,22 +1238,20 @@ static bool add_measurements(cJSON *root, const air_sample_t *sample)
     return true;
 }
 
-static bool add_overall_level(cJSON *root, const air_sample_t *sample)
-{
+static bool add_overall_level(cJSON *root, const air_sample_t *sample) {
     static const char *const levels[] = {
         "good", "fair", "moderate", "poor", "bad"
     };
 
     const air_level_t level = air_overall(sample);
-    const char *name = ((unsigned)level < (sizeof(levels) / sizeof(levels[0])))
+    const char *name = ((unsigned) level < (sizeof(levels) / sizeof(levels[0])))
                            ? levels[level]
                            : "unknown";
 
     return json_add_string(root, "level", name);
 }
 
-static bool add_battery_state(cJSON *root, const battery_snapshot_t *battery)
-{
+static bool add_battery_state(cJSON *root, const battery_snapshot_t *battery) {
     if (root == NULL || battery == NULL || !battery->known || !battery->present) {
         return true;
     }
@@ -1324,8 +1276,7 @@ static bool add_battery_state(cJSON *root, const battery_snapshot_t *battery)
 /* Public API: telemetry                                                      */
 /* -------------------------------------------------------------------------- */
 
-void ha_mqtt_publish(const air_sample_t *sample)
-{
+void ha_mqtt_publish(const air_sample_t *sample) {
     if (sample == NULL || s_api_mutex == NULL) {
         return;
     }
@@ -1343,7 +1294,7 @@ void ha_mqtt_publish(const air_sample_t *sample)
         return;
     }
 
-    (void)publish_availability_if_dirty(client);
+    (void) publish_availability_if_dirty(client);
 
     if (state_discovery_pending()) {
         discovery_try_pending(client);
@@ -1353,7 +1304,7 @@ void ha_mqtt_publish(const air_sample_t *sample)
         refresh_battery_discovery(client, &battery);
     }
 
-    if (!sample->valid || !state_is_available()) {
+    if (!state_is_available()) {
         api_unlock();
         return;
     }
@@ -1366,10 +1317,10 @@ void ha_mqtt_publish(const air_sample_t *sample)
     }
 
     const bool ok =
-        add_measurements(root, sample) &&
-        add_overall_level(root, sample) &&
-        json_add_number(root, "rssi", net_rssi()) &&
-        add_battery_state(root, &battery);
+            add_measurements(root, sample) &&
+            add_overall_level(root, sample) &&
+            json_add_number(root, "rssi", net_rssi()) &&
+            add_battery_state(root, &battery);
 
     if (!ok) {
         ESP_LOGE(TAG, "Cannot build telemetry JSON");

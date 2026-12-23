@@ -1,15 +1,15 @@
 {
   "accessories": [
     {
-      "url": "mqtt://IP_DEL_BROKER:1883",
-      "username": "USUARIO_MQTT",
-      "password": "CONTRASENA_MQTT",
+      "url": "mqtt://BROKER_IP:1883",
+      "username": "MQTT_USER",
+      "password": "MQTT_PASSWORD",
       "accessory": "mqttthing",
       "type": "airQualitySensor",
-      "name": "Calidad del aire Sensirion",
+      "name": "Sensirion air quality",
       "serviceNames": {
-        "temperature": "Temperatura Sensirion",
-        "humidity": "Humedad Sensirion"
+        "temperature": "Sensirion temperature",
+        "humidity": "Sensirion humidity"
       },
       "topics": {
         "getOnline": {
@@ -55,9 +55,9 @@
       }
     },
     {
-      "url": "mqtt://IP_DEL_BROKER:1883",
-      "username": "USUARIO_MQTT",
-      "password": "CONTRASENA_MQTT",
+      "url": "mqtt://BROKER_IP:1883",
+      "username": "MQTT_USER",
+      "password": "MQTT_PASSWORD",
       "accessory": "mqttthing",
       "type": "carbonDioxideSensor",
       "name": "CO2 Sensirion",
@@ -79,10 +79,10 @@
     {
       "accessory": "mqttthing",
       "type": "occupancySensor",
-      "name": "Ruido alto",
-      "url": "mqtt://IP_DEL_BROKER:1883",
-      "username": "USUARIO_MQTT",
-      "password": "CONTRASENA_MQTT",
+      "name": "High noise",
+      "url": "mqtt://BROKER_IP:1883",
+      "username": "MQTT_USER",
+      "password": "MQTT_PASSWORD",
       "topics": {
         "getOnline": {
           "topic": "sen66-XXXXXX/status",

@@ -1,4 +1,3 @@
-
 #include "ui.h"
 
 #include <math.h>
@@ -46,7 +45,10 @@ typedef struct {
 
 static air_history_t *s_hist;
 static ui_config_t s_cfg;
+
 static void (*s_set_brightness)(uint8_t);
+
+static void (*s_set_sleep)(bool);
 
 static lv_obj_t *s_tv;
 static lv_obj_t *s_status_time;
@@ -117,25 +119,107 @@ static lv_chart_series_t *s_gas_ser_nox;
 
 // Idle and power management.
 static uint32_t s_idle_s;
-static bool s_dimmed;
 static bool s_on_battery;
+static bool s_inv_off;
+
+// Panel power state. A single state machine instead of several flags: ACTIVE
+// shows it in full, DIMMED shows it at the night brightness and SLEEP stops
+// drawing and puts the controller to sleep.
+typedef enum {
+    UI_PWR_ACTIVE = 0,
+    UI_PWR_DIMMED,
+    UI_PWR_SLEEP
+} ui_pwr_t;
+
+static ui_pwr_t s_pwr;
 
 #define UI_BATTERY_TIMEOUT_S 30
+
+// Extra idle seconds after dimming before the panel is put to sleep.
+// On battery DIMMED is skipped: it goes straight to sleep.
+#define UI_SLEEP_AFTER_DIM_S 30
+
+// Activity window: LVGL refreshes its inactivity counter on every touch, even
+// with invalidation disabled, so "a touch just happened" is the wake signal.
+#define UI_ACTIVITY_WINDOW_MS 1500U
 
 // -----------------------------------------------------------------------------
 // Helpers
 // -----------------------------------------------------------------------------
 
-static lv_color_t col(uint32_t rgb)
-{
+static lv_color_t col(uint32_t rgb) {
     return lv_color_hex(rgb);
 }
 
-// Return NAN for values that should not be displayed.
-static float sample_value(const air_sample_t *sample, air_metric_t metric)
-{
+// Set a label's text only when it actually differs.
+static void label_set_text(lv_obj_t *label, const char *text) {
+    if (label == NULL || text == NULL) {
+        return;
+    }
+
+    const char *current = lv_label_get_text(label);
+
+    if (current != NULL && strcmp(current, text) == 0) {
+        return;
+    }
+
+    lv_label_set_text(label, text);
+}
+
+// Set a label's text colour only when it actually differs.
+static void label_set_color(lv_obj_t *label, uint32_t rgb) {
+    if (label == NULL) {
+        return;
+    }
+
+    const lv_color_t want = col(rgb);
+
+    if (lv_color_eq(lv_obj_get_style_text_color(label, 0), want)) {
+        return;
+    }
+
+    lv_obj_set_style_text_color(label, want, 0);
+}
+
+// Set an arc indicator colour only when it actually differs.
+static void arc_set_color(lv_obj_t *arc, uint32_t rgb) {
+    if (arc == NULL) {
+        return;
+    }
+
+    const lv_color_t want = col(rgb);
+
+    if (lv_color_eq(
+            lv_obj_get_style_arc_color(arc, LV_PART_INDICATOR),
+            want)) {
+        return;
+    }
+
+    lv_obj_set_style_arc_color(arc, want, LV_PART_INDICATOR);
+}
+
+// Set a background colour only when it actually differs.
+static void bg_set_color(lv_obj_t *obj, uint32_t rgb) {
+    if (obj == NULL) {
+        return;
+    }
+
+    const lv_color_t want = col(rgb);
+
+    if (lv_color_eq(lv_obj_get_style_bg_color(obj, 0), want)) {
+        return;
+    }
+
+    lv_obj_set_style_bg_color(obj, want, 0);
+}
+
+// Return the metric value, or NAN when it is not available.
+//
+// Availability is decided per metric. An invalid sample holds no air quality
+// reading, but it can still carry a valid noise measurement, because the
+// microphone is an independent subsystem.
+static float sample_value(const air_sample_t *sample, air_metric_t metric) {
     if (sample == NULL ||
-        !sample->valid ||
         metric < 0 ||
         metric >= AIR_METRIC_COUNT) {
         return NAN;
@@ -144,8 +228,7 @@ static float sample_value(const air_sample_t *sample, air_metric_t metric)
     return sample->v[metric];
 }
 
-static void fmt_value(char *buf, size_t len, air_metric_t metric, float value)
-{
+static void fmt_value(char *buf, size_t len, air_metric_t metric, float value) {
     if (buf == NULL || len == 0) {
         return;
     }
@@ -165,8 +248,7 @@ static void fmt_value(char *buf, size_t len, air_metric_t metric, float value)
 }
 
 // Create a plain container without inherited styling or scrolling.
-static lv_obj_t *plain(lv_obj_t *parent)
-{
+static lv_obj_t *plain(lv_obj_t *parent) {
     lv_obj_t *obj = lv_obj_create(parent);
 
     lv_obj_remove_style_all(obj);
@@ -181,8 +263,7 @@ static lv_obj_t *plain(lv_obj_t *parent)
 static lv_obj_t *make_label(
     lv_obj_t *parent,
     const lv_font_t *font,
-    uint32_t color)
-{
+    uint32_t color) {
     lv_obj_t *label = lv_label_create(parent);
 
     lv_obj_set_style_text_font(label, font, 0);
@@ -202,8 +283,7 @@ static void mini_create(
     lv_obj_t **value,
     int dx,
     int dy,
-    const lv_font_t *font_value)
-{
+    const lv_font_t *font_value) {
     *name = make_label(parent, &ui_font_14, 0x64748b);
     lv_obj_set_style_text_align(*name, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(*name, LV_ALIGN_CENTER, dx, dy);
@@ -223,8 +303,7 @@ static void gauge_create(
     int size,
     int thickness,
     const lv_font_t *font_value,
-    const lv_font_t *font_small)
-{
+    const lv_font_t *font_small) {
     g->arc = lv_arc_create(parent);
 
     lv_obj_set_size(g->arc, size, size);
@@ -292,18 +371,16 @@ static void gauge_create(
     );
 }
 
-static void gauge_update(gauge_t *g, air_metric_t metric, float value)
-{
+static void gauge_update(gauge_t *g, air_metric_t metric, float value) {
     if (g == NULL || g->arc == NULL) {
         return;
     }
 
     const air_level_t level = air_level(metric, value);
 
-    lv_obj_set_style_arc_color(
+    arc_set_color(
         g->arc,
-        col(air_level_color(level)),
-        LV_PART_INDICATOR
+        air_level_color(level)
     );
 
     const float lo = air_gauge_min(metric);
@@ -315,7 +392,6 @@ static void gauge_update(gauge_t *g, air_metric_t metric, float value)
         isfinite(lo) &&
         isfinite(hi) &&
         hi > lo) {
-
         float fraction = (value - lo) / (hi - lo);
 
         if (fraction < 0.0f) {
@@ -326,7 +402,7 @@ static void gauge_update(gauge_t *g, air_metric_t metric, float value)
             fraction = 1.0f;
         }
 
-        pos = (int32_t)(fraction * 1000.0f);
+        pos = (int32_t) (fraction * 1000.0f);
     }
 
     lv_arc_set_value(g->arc, pos);
@@ -334,14 +410,14 @@ static void gauge_update(gauge_t *g, air_metric_t metric, float value)
     char buf[16];
 
     fmt_value(buf, sizeof(buf), metric, value);
-    lv_label_set_text(g->value, buf);
+    label_set_text(g->value, buf);
 
-    lv_label_set_text(
+    label_set_text(
         g->unit,
         air_metric_unit_ui(metric)
     );
 
-    lv_label_set_text(
+    label_set_text(
         g->caption,
         i18n_metric(metric)
     );
@@ -366,8 +442,7 @@ static void chart_create(
     lv_obj_t *parent,
     int width,
     int height,
-    uint32_t color)
-{
+    uint32_t color) {
     lv_obj_t *chart = lv_chart_create(parent);
 
     lv_obj_set_size(chart, width, height);
@@ -424,8 +499,7 @@ static void chart_create(
 // Add a second data series using its own vertical scale.
 static lv_chart_series_t *chart_add_secondary(
     lv_obj_t *chart,
-    uint32_t color)
-{
+    uint32_t color) {
     return lv_chart_add_series(
         chart,
         col(color),
@@ -433,19 +507,26 @@ static lv_chart_series_t *chart_add_secondary(
     );
 }
 
+// LVGL charts use integer values, so fractional metrics are scaled by x10.
+// A missing sample is stored as LV_CHART_POINT_NONE to break the line.
+static int32_t chart_point(float value, float scale) {
+    return isfinite(value)
+               ? (int32_t) lrintf(value * scale)
+               : LV_CHART_POINT_NONE;
+}
+
 // Refresh a chart from the history window.
 static void chart_refresh_axis(
     lv_obj_t *chart,
     lv_chart_series_t *ser,
     air_metric_t metric,
-    lv_chart_axis_t axis)
-{
+    lv_chart_axis_t axis) {
     if (chart == NULL || ser == NULL || s_hist == NULL) {
         return;
     }
 
     const uint32_t span =
-        (uint32_t)s_cfg.chart_span_min * 60U;
+            (uint32_t) s_cfg.chart_span_min * 60U;
 
     float points[CHART_POINTS];
 
@@ -464,14 +545,29 @@ static void chart_refresh_axis(
         !isfinite(lo) ||
         !isfinite(hi) ||
         hi < lo) {
-
         lo = air_gauge_min(metric);
         hi = air_gauge_max(metric);
     }
 
     // LVGL charts use integer values. Scale fractional metrics by x10.
     const float scale =
-        air_metric_decimals(metric) ? 10.0f : 1.0f;
+            air_metric_decimals(metric) ? 10.0f : 1.0f;
+
+    // Rewriting a series has a cost out of all proportion to what changed: the
+    // chart is in SHIFT update mode, so every single point write invalidates
+    // the whole object, and it also costs a history scan and a chart refresh.
+    // The series only changes when the history does, so an identical one --
+    // a steady reading, or a metric with no sensor at all -- can be skipped.
+    int32_t *current = lv_chart_get_series_y_array(chart, ser);
+    bool unchanged = current != NULL;
+
+    for (int i = 0; unchanged && i < CHART_POINTS; i++) {
+        unchanged = current[i] == chart_point(points[i], scale);
+    }
+
+    if (unchanged) {
+        return;
+    }
 
     // Add 10% padding and a minimum range for flat lines.
     float pad = (hi - lo) * 0.1f;
@@ -486,34 +582,24 @@ static void chart_refresh_axis(
     lv_chart_set_range(
         chart,
         axis,
-        (int32_t)floorf(range_min),
-        (int32_t)ceilf(range_max)
+        (int32_t) floorf(range_min),
+        (int32_t) ceilf(range_max)
     );
 
     for (int i = 0; i < CHART_POINTS; i++) {
-        if (!isfinite(points[i])) {
-            lv_chart_set_value_by_id(
-                chart,
-                ser,
-                i,
-                LV_CHART_POINT_NONE
-            );
-        } else {
-            lv_chart_set_value_by_id(
-                chart,
-                ser,
-                i,
-                (int32_t)lrintf(points[i] * scale)
-            );
-        }
+        lv_chart_set_value_by_id(
+            chart,
+            ser,
+            i,
+            chart_point(points[i], scale)
+        );
     }
 }
 
 static void chart_refresh(
     lv_obj_t *chart,
     lv_chart_series_t *ser,
-    air_metric_t metric)
-{
+    air_metric_t metric) {
     chart_refresh_axis(
         chart,
         ser,
@@ -526,8 +612,7 @@ static void chart_refresh(
 // Page construction
 // -----------------------------------------------------------------------------
 
-static void build_summary(lv_obj_t *tile)
-{
+static void build_summary(lv_obj_t *tile) {
     gauge_create(
         &s_g_summary,
         tile,
@@ -591,8 +676,7 @@ static void build_summary(lv_obj_t *tile)
     }
 }
 
-static void build_co2(lv_obj_t *tile)
-{
+static void build_co2(lv_obj_t *tile) {
     // Create the chart first so that the gauge appears above it.
     chart_create(
         &s_co2_chart,
@@ -650,8 +734,7 @@ static void build_co2(lv_obj_t *tile)
 // PM chart color.
 #define PM_COL 0x2dd4bf
 
-static void build_pm(lv_obj_t *tile)
-{
+static void build_pm(lv_obj_t *tile) {
     // Create the chart first so that it appears below the gauge.
     chart_create(
         &s_pm_chart,
@@ -760,8 +843,7 @@ static void build_pm(lv_obj_t *tile)
 #define GAS_COL_VOC 0xa78bfa
 #define GAS_COL_NOX 0x38bdf8
 
-static void build_gas(lv_obj_t *tile)
-{
+static void build_gas(lv_obj_t *tile) {
     // The chart is below both gauges.
     chart_create(
         &s_gas_chart,
@@ -887,8 +969,7 @@ static void build_gas(lv_obj_t *tile)
     );
 }
 
-static void build_climate(lv_obj_t *tile)
-{
+static void build_climate(lv_obj_t *tile) {
     lv_obj_t *title = make_label(
         tile,
         &ui_font_16,
@@ -957,8 +1038,7 @@ static void build_climate(lv_obj_t *tile)
 // Idle view
 // -----------------------------------------------------------------------------
 
-static void build_idle(lv_obj_t *scr)
-{
+static void build_idle(lv_obj_t *scr) {
     s_idle_panel = plain(scr);
 
     lv_obj_set_size(
@@ -1093,8 +1173,7 @@ static void build_idle(lv_obj_t *scr)
 // Noise page
 // -----------------------------------------------------------------------------
 
-static void build_noise(lv_obj_t *tile)
-{
+static void build_noise(lv_obj_t *tile) {
     chart_create(
         &s_noise_chart,
         &s_noise_ser,
@@ -1152,8 +1231,7 @@ static void build_noise(lv_obj_t *tile)
 // Screen status and page indicators
 // -----------------------------------------------------------------------------
 
-static void build_chrome(lv_obj_t *scr)
-{
+static void build_chrome(lv_obj_t *scr) {
     // Time and network information are placed inside the gauge ring.
     s_status_time = make_label(
         scr,
@@ -1241,8 +1319,7 @@ static void build_chrome(lv_obj_t *scr)
     }
 }
 
-static void layout_dots(void)
-{
+static void layout_dots(void) {
     const int gap = 16;
     const int x0 = -(s_cols - 1) * gap / 2;
 
@@ -1260,13 +1337,11 @@ static void layout_dots(void)
     }
 }
 
-static void update_dots(void)
-{
+static void update_dots(void) {
     for (int c = 0; c < s_cols; c++) {
-        lv_obj_set_style_bg_color(
+        bg_set_color(
             s_dots[c],
-            col(c == s_cur_col ? 0xe2e8f0 : 0x334155),
-            0
+            c == s_cur_col ? 0xe2e8f0 : 0x334155
         );
     }
 }
@@ -1275,9 +1350,8 @@ static void update_dots(void)
 // Event handlers
 // -----------------------------------------------------------------------------
 
-static void on_tile_change(lv_event_t *e)
-{
-    (void)e;
+static void on_tile_change(lv_event_t *e) {
+    (void) e;
 
     lv_obj_t *active = lv_tileview_get_tile_active(s_tv);
 
@@ -1291,9 +1365,8 @@ static void on_tile_change(lv_event_t *e)
     update_dots();
 }
 
-static void on_activity(lv_event_t *e)
-{
-    (void)e;
+static void on_activity(lv_event_t *e) {
+    (void) e;
 
     ui_wake();
 }
@@ -1305,8 +1378,8 @@ static void on_activity(lv_event_t *e)
 void ui_init(
     air_history_t *hist,
     const ui_config_t *cfg,
-    void (*set_brightness)(uint8_t))
-{
+    void (*set_brightness)(uint8_t),
+    void (*set_sleep)(bool)) {
     if (cfg == NULL) {
         return;
     }
@@ -1314,13 +1387,15 @@ void ui_init(
     s_hist = hist;
     s_cfg = *cfg;
     s_set_brightness = set_brightness;
+    s_set_sleep = set_sleep;
 
     s_cols = 0;
     s_cur_col = 0;
 
     s_idle_s = 0;
-    s_dimmed = false;
+    s_pwr = UI_PWR_ACTIVE;
     s_idle_shown = false;
+    s_inv_off = false;
 
     for (int p = 0; p < UI_PAGE_COUNT; p++) {
         s_page_col[p] = -1;
@@ -1470,8 +1545,7 @@ void ui_init(
     }
 }
 
-void ui_update(const air_sample_t *sample)
-{
+void ui_update(const air_sample_t *sample) {
     if (sample == NULL || s_tv == NULL) {
         return;
     }
@@ -1479,8 +1553,9 @@ void ui_update(const air_sample_t *sample)
     char buf[48];
     char buf2[16];
 
-    // Use NAN for every metric when the sample is not valid.
-    // This prevents stale values from being presented as current readings.
+    // Each metric is NAN when it is unavailable. This prevents stale values
+    // from being presented as current readings, while still letting a
+    // microphone-only sample show noise when the sensor is offline.
     const float co2 = sample_value(sample, AIR_CO2);
     const float pm1 = sample_value(sample, AIR_PM1);
     const float pm25 = sample_value(sample, AIR_PM25);
@@ -1495,22 +1570,21 @@ void ui_update(const air_sample_t *sample)
     if (s_idle_panel != NULL) {
         const air_level_t global_level = air_overall(sample);
 
-        lv_label_set_text(
+        label_set_text(
             s_idle_level,
             i18n_level(global_level)
         );
 
         if (s_idle_noise_name != NULL) {
-            lv_label_set_text(
+            label_set_text(
                 s_idle_noise_name,
                 i18n_metric(AIR_NOISE)
             );
         }
 
-        lv_obj_set_style_text_color(
+        label_set_color(
             s_idle_level,
-            col(air_level_color(global_level)),
-            0
+            air_level_color(global_level)
         );
 
         for (int m = 0; m < AIR_METRIC_COUNT; m++) {
@@ -1520,27 +1594,26 @@ void ui_update(const air_sample_t *sample)
 
             const float value = sample_value(
                 sample,
-                (air_metric_t)m
+                (air_metric_t) m
             );
 
             fmt_value(
                 buf2,
                 sizeof(buf2),
-                (air_metric_t)m,
+                (air_metric_t) m,
                 value
             );
 
-            lv_label_set_text(
+            label_set_text(
                 s_idle_val[m],
                 buf2
             );
 
-            lv_obj_set_style_text_color(
+            label_set_color(
                 s_idle_val[m],
-                col(air_level_color(
-                    air_level((air_metric_t)m, value)
-                )),
-                0
+                air_level_color(
+                    air_level((air_metric_t) m, value)
+                )
             );
         }
     }
@@ -1555,10 +1628,9 @@ void ui_update(const air_sample_t *sample)
                 const air_level_t level = air_overall(sample);
                 const air_metric_t driver = air_overall_driver(sample);
 
-                lv_obj_set_style_arc_color(
+                arc_set_color(
                     s_g_summary.arc,
-                    col(air_level_color(level)),
-                    LV_PART_INDICATOR
+                    air_level_color(level)
                 );
 
                 // The summary gauge represents overall air quality.
@@ -1567,24 +1639,23 @@ void ui_update(const air_sample_t *sample)
                     level == AIR_LVL_UNKNOWN ? 0 : 1000
                 );
 
-                lv_label_set_text(
+                label_set_text(
                     s_sum_center,
                     i18n_level(level)
                 );
 
-                lv_obj_set_style_text_color(
+                label_set_color(
                     s_sum_center,
-                    col(air_level_color(level)),
-                    0
+                    air_level_color(level)
                 );
 
                 if (level == AIR_LVL_UNKNOWN) {
-                    lv_label_set_text(
+                    label_set_text(
                         s_sum_sub,
                         T(STR_WAITING)
                     );
                 } else if (level == AIR_LVL_GOOD) {
-                    lv_label_set_text(
+                    label_set_text(
                         s_sum_sub,
                         T(STR_ALL_OK)
                     );
@@ -1596,7 +1667,7 @@ void ui_update(const air_sample_t *sample)
                         i18n_metric(driver)
                     );
 
-                    lv_label_set_text(
+                    label_set_text(
                         s_sum_sub,
                         buf
                     );
@@ -1614,11 +1685,11 @@ void ui_update(const air_sample_t *sample)
                     const float value = sample_value(sample, metric);
 
                     const char *label =
-                        (metric == AIR_TEMP)
-                            ? T(STR_LBL_TEMP)
-                            : (metric == AIR_HUM)
-                                ? T(STR_LBL_HUM)
-                                : i18n_metric(metric);
+                            (metric == AIR_TEMP)
+                                ? T(STR_LBL_TEMP)
+                                : (metric == AIR_HUM)
+                                      ? T(STR_LBL_HUM)
+                                      : i18n_metric(metric);
 
                     snprintf(
                         buf,
@@ -1628,7 +1699,7 @@ void ui_update(const air_sample_t *sample)
                         air_metric_unit_ui(metric)
                     );
 
-                    lv_label_set_text(
+                    label_set_text(
                         s_sum_name[i],
                         buf
                     );
@@ -1640,17 +1711,16 @@ void ui_update(const air_sample_t *sample)
                         value
                     );
 
-                    lv_label_set_text(
+                    label_set_text(
                         s_sum_val[i],
                         buf2
                     );
 
-                    lv_obj_set_style_text_color(
+                    label_set_color(
                         s_sum_val[i],
-                        col(air_level_color(
+                        air_level_color(
                             air_level(metric, value)
-                        )),
-                        0
+                        )
                     );
                 }
 
@@ -1681,15 +1751,14 @@ void ui_update(const air_sample_t *sample)
 
                 const air_level_t level = air_level(AIR_CO2, co2);
 
-                lv_label_set_text(
+                label_set_text(
                     s_co2_level,
                     i18n_level(level)
                 );
 
-                lv_obj_set_style_text_color(
+                label_set_color(
                     s_co2_level,
-                    col(air_level_color(level)),
-                    0
+                    air_level_color(level)
                 );
 
                 chart_refresh(
@@ -1725,15 +1794,14 @@ void ui_update(const air_sample_t *sample)
 
                 const air_level_t level = air_level(AIR_NOISE, noise);
 
-                lv_label_set_text(
+                label_set_text(
                     s_noise_level,
                     i18n_level(level)
                 );
 
-                lv_obj_set_style_text_color(
+                label_set_color(
                     s_noise_level,
-                    col(air_level_color(level)),
-                    0
+                    air_level_color(level)
                 );
 
                 chart_refresh(
@@ -1769,15 +1837,14 @@ void ui_update(const air_sample_t *sample)
 
                 const air_level_t level = air_level(AIR_PM25, pm25);
 
-                lv_label_set_text(
+                label_set_text(
                     s_pm_level,
                     i18n_level(level)
                 );
 
-                lv_obj_set_style_text_color(
+                label_set_color(
                     s_pm_level,
-                    col(air_level_color(level)),
-                    0
+                    air_level_color(level)
                 );
 
                 chart_refresh(
@@ -1792,18 +1859,13 @@ void ui_update(const air_sample_t *sample)
                     AIR_PM10
                 };
 
-                static const float *unused_values[1] = {NULL};
-                (void)unused_values;
-
                 for (int i = 0; i < 3; i++) {
                     const air_metric_t metric = others[i];
 
                     const float value =
-                        metric == AIR_PM1 ? pm1 :
-                        metric == AIR_PM4 ? pm4 :
-                        pm10;
+                            metric == AIR_PM1 ? pm1 : metric == AIR_PM4 ? pm4 : pm10;
 
-                    lv_label_set_text(
+                    label_set_text(
                         s_pm_name[i],
                         i18n_metric(metric)
                     );
@@ -1815,17 +1877,16 @@ void ui_update(const air_sample_t *sample)
                         value
                     );
 
-                    lv_label_set_text(
+                    label_set_text(
                         s_pm_val[i],
                         buf2
                     );
 
-                    lv_obj_set_style_text_color(
+                    label_set_color(
                         s_pm_val[i],
-                        col(air_level_color(
+                        air_level_color(
                             air_level(metric, value)
-                        )),
-                        0
+                        )
                     );
                 }
 
@@ -1877,7 +1938,7 @@ void ui_update(const air_sample_t *sample)
                     buf2
                 );
 
-                lv_label_set_text(
+                label_set_text(
                     s_cl_temp,
                     buf
                 );
@@ -1896,7 +1957,7 @@ void ui_update(const air_sample_t *sample)
                     buf2
                 );
 
-                lv_label_set_text(
+                label_set_text(
                     s_cl_hum,
                     buf
                 );
@@ -1934,13 +1995,12 @@ void ui_set_status(
     bool mqtt,
     const char *msg,
     int bat_pct,
-    bool charging)
-{
+    bool charging) {
     if (s_status_time == NULL) {
         return;
     }
 
-    lv_label_set_text(
+    label_set_text(
         s_status_time,
         time_str != NULL ? time_str : ""
     );
@@ -1956,26 +2016,25 @@ void ui_set_status(
         (wifi && mqtt) ? "mqtt" : ""
     );
 
-    lv_label_set_text(
+    label_set_text(
         s_status_net,
         net
     );
 
-    lv_obj_set_style_text_color(
+    label_set_color(
         s_status_net,
-        col(wifi
-            ? (mqtt ? 0x22c55e : 0x94a3b8)
-            : 0x64748b),
-        0
+        wifi
+                ? (mqtt ? 0x22c55e : 0x94a3b8)
+                : 0x64748b
     );
 
-    lv_label_set_text(
+    label_set_text(
         s_status_msg,
         msg != NULL ? msg : ""
     );
 
     if (bat_pct < 0) {
-        lv_label_set_text(
+        label_set_text(
             s_status_bat,
             ""
         );
@@ -1989,17 +2048,17 @@ void ui_set_status(
     }
 
     const char *icon =
-        charging
-            ? LV_SYMBOL_CHARGE
-            : bat_pct >= 80
-                ? LV_SYMBOL_BATTERY_FULL
-                : bat_pct >= 55
-                    ? LV_SYMBOL_BATTERY_3
-                    : bat_pct >= 30
-                        ? LV_SYMBOL_BATTERY_2
-                        : bat_pct >= 12
-                            ? LV_SYMBOL_BATTERY_1
-                            : LV_SYMBOL_BATTERY_EMPTY;
+            charging
+                ? LV_SYMBOL_CHARGE
+                : bat_pct >= 80
+                      ? LV_SYMBOL_BATTERY_FULL
+                      : bat_pct >= 55
+                            ? LV_SYMBOL_BATTERY_3
+                            : bat_pct >= 30
+                                  ? LV_SYMBOL_BATTERY_2
+                                  : bat_pct >= 12
+                                        ? LV_SYMBOL_BATTERY_1
+                                        : LV_SYMBOL_BATTERY_EMPTY;
 
     char buf[24];
 
@@ -2011,24 +2070,23 @@ void ui_set_status(
         bat_pct
     );
 
-    lv_label_set_text(
+    label_set_text(
         s_status_bat,
         buf
     );
 
     const uint32_t color =
-        charging
-            ? 0x22c55e
-            : bat_pct < 12
-                ? 0xef4444
-                : bat_pct < 30
-                    ? 0xf97316
-                    : 0x94a3b8;
+            charging
+                ? 0x22c55e
+                : bat_pct < 12
+                      ? 0xef4444
+                      : bat_pct < 30
+                            ? 0xf97316
+                            : 0x94a3b8;
 
-    lv_obj_set_style_text_color(
+    label_set_color(
         s_status_bat,
-        col(color),
-        0
+        color
     );
 }
 
@@ -2036,8 +2094,7 @@ void ui_set_status(
 // Power management
 // -----------------------------------------------------------------------------
 
-void ui_set_on_battery(bool on_battery)
-{
+void ui_set_on_battery(bool on_battery) {
     if (on_battery == s_on_battery) {
         return;
     }
@@ -2054,23 +2111,28 @@ void ui_set_on_battery(bool on_battery)
 void ui_idle_debug(
     uint32_t *idle_s,
     bool *dimmed,
-    bool *idle_shown)
-{
+    bool *idle_shown,
+    bool *asleep) {
     if (idle_s != NULL) {
         *idle_s = s_idle_s;
     }
 
+    // "dimmed" still means "the panel is not at full power", so as not to break
+    // anyone already reading it. The detail is in "asleep".
     if (dimmed != NULL) {
-        *dimmed = s_dimmed;
+        *dimmed = (s_pwr != UI_PWR_ACTIVE);
     }
 
     if (idle_shown != NULL) {
         *idle_shown = s_idle_shown;
     }
+
+    if (asleep != NULL) {
+        *asleep = (s_pwr == UI_PWR_SLEEP);
+    }
 }
 
-void ui_goto_page(int page)
-{
+void ui_goto_page(int page) {
     if (s_tv == NULL ||
         page < 0 ||
         page >= UI_PAGE_COUNT ||
@@ -2091,8 +2153,66 @@ void ui_goto_page(int page)
     ui_wake();
 }
 
-void ui_wake(void)
-{
+// -----------------------------------------------------------------------------
+// Screen power state machine (ACTIVE / DIMMED / SLEEP)
+// -----------------------------------------------------------------------------
+
+// Dim the panel to `level` and put the idle summary in front of the pages.
+// Only used when externally powered: on battery the panel is put to sleep
+// directly instead.
+static void enter_dimmed(uint8_t level) {
+    s_pwr = UI_PWR_DIMMED;
+
+    if (s_set_brightness != NULL) {
+        s_set_brightness(level);
+    }
+
+    if (s_idle_panel != NULL) {
+        s_idle_shown = true;
+
+        lv_obj_set_hidden(
+            s_tv,
+            true
+        );
+
+        lv_obj_set_hidden(
+            s_idle_panel,
+            false
+        );
+    }
+}
+
+// Deepest state: Display OFF followed by Sleep IN, then stop drawing.
+static void enter_sleep(void) {
+    s_pwr = UI_PWR_SLEEP;
+
+    // Zero first: on the board that is DCS Display OFF. Then the driver sends
+    // DCS Sleep IN, which also quiesces the panel controller.
+    if (s_set_brightness != NULL) {
+        s_set_brightness(0);
+    }
+
+    if (s_set_sleep != NULL) {
+        s_set_sleep(true);
+    }
+
+    /*
+     * Freeze redrawing. Without this the widgets keep invalidating and the
+     * LVGL port keeps pushing QSPI frames into a panel that shows nothing.
+     *
+     * Touch keeps working: LVGL updates the display activity timestamp on
+     * every pressed pointer sample, and invalidating is what gets disabled,
+     * not input processing.
+     */
+    lv_display_t *display = lv_display_get_default();
+
+    if (display != NULL && !s_inv_off) {
+        lv_display_enable_invalidation(display, false);
+        s_inv_off = true;
+    }
+}
+
+void ui_wake(void) {
     if (s_tv == NULL) {
         s_idle_s = 0;
         return;
@@ -2106,6 +2226,20 @@ void ui_wake(void)
     }
 
     s_idle_s = 0;
+
+    if (s_pwr == UI_PWR_ACTIVE) {
+        return;
+    }
+
+    const bool was_asleep = (s_pwr == UI_PWR_SLEEP);
+
+    s_pwr = UI_PWR_ACTIVE;
+
+    // Drawing has to be allowed again before anything is invalidated.
+    if (s_inv_off && display != NULL) {
+        s_inv_off = false;
+        lv_display_enable_invalidation(display, true);
+    }
 
     if (s_idle_shown) {
         s_idle_shown = false;
@@ -2122,17 +2256,29 @@ void ui_wake(void)
         );
     }
 
-    if (s_dimmed) {
-        s_dimmed = false;
+    // On the board this is the wake sequence: Sleep OUT, settle, Display ON
+    // and finally the brightness. Each callback does one thing, so the order
+    // is visible here instead of hidden inside the display driver.
+    if (was_asleep && s_set_sleep != NULL) {
+        s_set_sleep(false);
+    }
 
-        if (s_set_brightness != NULL) {
-            s_set_brightness(s_cfg.brightness);
-        }
+    if (s_set_brightness != NULL) {
+        s_set_brightness(s_cfg.brightness);
+    }
+
+    if (was_asleep && display != NULL) {
+        /*
+         * Sleep IN does not guarantee that the panel memory survives. The old
+         * frame is not trusted, so the whole screen is repainted instead of
+         * patching areas. The screen has an opaque background, so this leaves
+         * no stale pixels behind.
+         */
+        lv_obj_invalidate(lv_screen_active());
     }
 }
 
-void ui_set_ip(const char *ip)
-{
+void ui_set_ip(const char *ip) {
     if (s_idle_ip == NULL) {
         return;
     }
@@ -2143,8 +2289,7 @@ void ui_set_ip(const char *ip)
     );
 }
 
-void ui_tick_1s(void)
-{
+void ui_tick_1s(void) {
     if (s_tv == NULL) {
         return;
     }
@@ -2152,51 +2297,45 @@ void ui_tick_1s(void)
     // Use LVGL's inactivity timer rather than maintaining a separate
     // touch-event counter.
     const uint32_t inactive_ms =
-        lv_display_get_inactive_time(NULL);
+            lv_display_get_inactive_time(NULL);
 
     s_idle_s = inactive_ms / 1000U;
 
     // On battery, turn the display off after a shorter timeout.
     // A zero configured timeout means no timeout when externally powered.
     const uint32_t timeout =
-        s_on_battery
-            ? (s_cfg.screen_timeout_s != 0 &&
-               s_cfg.screen_timeout_s < UI_BATTERY_TIMEOUT_S
-                    ? s_cfg.screen_timeout_s
-                    : UI_BATTERY_TIMEOUT_S)
-            : s_cfg.screen_timeout_s;
+            s_on_battery
+                ? (s_cfg.screen_timeout_s != 0 &&
+                   s_cfg.screen_timeout_s < UI_BATTERY_TIMEOUT_S
+                       ? s_cfg.screen_timeout_s
+                       : UI_BATTERY_TIMEOUT_S)
+                : s_cfg.screen_timeout_s;
 
-    const uint8_t dim_to =
-        s_on_battery ? 0 : s_cfg.night_brightness;
-
-    // Wake if LVGL has registered new activity.
-    if (s_dimmed && inactive_ms < 1500U) {
+    // Wake if LVGL has registered new activity. This is the only wake path
+    // needed: the touch controller keeps running while the panel sleeps, and a
+    // pressed pointer updates the activity timestamp even with drawing off.
+    if (s_pwr != UI_PWR_ACTIVE && inactive_ms < UI_ACTIVITY_WINDOW_MS) {
         ui_wake();
-    } else if (timeout != 0 &&
-               !s_dimmed &&
-               s_idle_s >= timeout) {
+        return;
+    }
 
-        s_dimmed = true;
+    if (timeout == 0 || s_idle_s < timeout) {
+        return;
+    }
 
-        if (s_set_brightness != NULL) {
-            s_set_brightness(dim_to);
+    if (s_pwr == UI_PWR_ACTIVE) {
+        if (s_on_battery) {
+            // On battery there is no point in a low-brightness step: the panel
+            // goes to the deepest state straight away.
+            enter_sleep();
+        } else {
+            // When externally powered, dim to the idle summary first so the
+            // readings stay glanceable.
+            enter_dimmed(s_cfg.night_brightness);
         }
-
-        // When externally powered, display the idle summary.
-        // On battery, turn the AMOLED off completely.
-        if (!s_on_battery && s_idle_panel != NULL) {
-            s_idle_shown = true;
-
-            lv_obj_set_hidden(
-                s_tv,
-                true
-            );
-
-            lv_obj_set_hidden(
-                s_idle_panel,
-                false
-            );
-        }
+    } else if (s_pwr == UI_PWR_DIMMED &&
+               s_idle_s >= timeout + UI_SLEEP_AFTER_DIM_S) {
+        enter_sleep();
     }
 
     // Pages are switched manually; there is no automatic rotation.

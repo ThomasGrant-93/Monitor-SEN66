@@ -1,4 +1,3 @@
-
 #include "pmu_axp2101.h"
 
 #include <stddef.h>
@@ -71,8 +70,7 @@ static bool s_cache_valid;
 
 // The mutex is created during pmu_init(), before application tasks
 // start accessing the PMU.
-static esp_err_t ensure_mutex(void)
-{
+static esp_err_t ensure_mutex(void) {
     if (s_mutex != NULL) {
         return ESP_OK;
     }
@@ -111,8 +109,7 @@ static esp_err_t ensure_mutex(void)
 static esp_err_t read_regs_locked(
     uint8_t reg,
     uint8_t *data,
-    size_t len)
-{
+    size_t len) {
     if (s_dev == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -133,15 +130,13 @@ static esp_err_t read_regs_locked(
 
 static esp_err_t read_reg_locked(
     uint8_t reg,
-    uint8_t *value)
-{
+    uint8_t *value) {
     return read_regs_locked(reg, value, 1);
 }
 
 static esp_err_t write_reg_locked(
     uint8_t reg,
-    uint8_t value)
-{
+    uint8_t value) {
     if (s_dev == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -163,8 +158,7 @@ static esp_err_t write_reg_locked(
 static esp_err_t update_bits_locked(
     uint8_t reg,
     uint8_t mask,
-    uint8_t value)
-{
+    uint8_t value) {
     uint8_t current;
 
     esp_err_t err = read_reg_locked(reg, &current);
@@ -174,7 +168,7 @@ static esp_err_t update_bits_locked(
     }
 
     const uint8_t updated =
-        (uint8_t)((current & (uint8_t)~mask) | (value & mask));
+            (uint8_t) ((current & (uint8_t) ~mask) | (value & mask));
 
     if (updated == current) {
         return ESP_OK;
@@ -186,13 +180,12 @@ static esp_err_t update_bits_locked(
 // Set one register bit without changing other settings.
 static esp_err_t set_bit_locked(
     uint8_t reg,
-    uint8_t bit)
-{
+    uint8_t bit) {
     if (bit > 7) {
         return ESP_ERR_INVALID_ARG;
     }
 
-    const uint8_t mask = (uint8_t)(1U << bit);
+    const uint8_t mask = (uint8_t) (1U << bit);
 
     return update_bits_locked(reg, mask, mask);
 }
@@ -203,8 +196,7 @@ static esp_err_t set_bit_locked(
 
 // Remove only the PMU device handle.
 // The shared I2C master bus remains owned by the application.
-static esp_err_t remove_device_locked(void)
-{
+static esp_err_t remove_device_locked(void) {
     if (s_dev == NULL) {
         return ESP_OK;
     }
@@ -234,8 +226,7 @@ static esp_err_t remove_device_locked(void)
 // Initialization
 // -----------------------------------------------------------------------------
 
-esp_err_t pmu_init(i2c_master_bus_handle_t bus)
-{
+esp_err_t pmu_init(i2c_master_bus_handle_t bus) {
     if (bus == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -334,8 +325,7 @@ esp_err_t pmu_init(i2c_master_bus_handle_t bus)
     ESP_LOGI(TAG, "AXP2101 initialized");
     return ESP_OK;
 
-fail:
-    {
+fail: {
         const esp_err_t original_err = err;
 
         esp_err_t cleanup_err = remove_device_locked();
@@ -357,8 +347,7 @@ fail:
 // Deinitialization
 // -----------------------------------------------------------------------------
 
-esp_err_t pmu_deinit(void)
-{
+esp_err_t pmu_deinit(void) {
     if (s_mutex == NULL) {
         return ESP_OK;
     }
@@ -376,8 +365,7 @@ esp_err_t pmu_deinit(void)
     return err;
 }
 
-bool pmu_available(void)
-{
+bool pmu_available(void) {
     PMU_LOCK();
 
     const bool available = s_dev != NULL;
@@ -400,8 +388,7 @@ bool pmu_available(void)
 //   bits 7:0 -> VBAT[7:0]
 //
 // Resolution: 1 mV.
-static esp_err_t read_battery_voltage_locked(uint16_t *millivolts)
-{
+static esp_err_t read_battery_voltage_locked(uint16_t *millivolts) {
     if (millivolts == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -418,8 +405,8 @@ static esp_err_t read_battery_voltage_locked(uint16_t *millivolts)
         return err;
     }
 
-    *millivolts = (uint16_t)(
-        ((uint16_t)(data[0] & 0x3F) << 8) |
+    *millivolts = (uint16_t) (
+        ((uint16_t) (data[0] & 0x3F) << 8) |
         data[1]
     );
 
@@ -428,8 +415,7 @@ static esp_err_t read_battery_voltage_locked(uint16_t *millivolts)
 
 // Read the battery percentage.
 // A value outside the 0..100 range is treated as unavailable.
-static esp_err_t read_battery_percent_locked(int8_t *percent)
-{
+static esp_err_t read_battery_percent_locked(int8_t *percent) {
     if (percent == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -448,14 +434,13 @@ static esp_err_t read_battery_percent_locked(int8_t *percent)
     }
 
     if (value <= 100) {
-        *percent = (int8_t)value;
+        *percent = (int8_t) value;
     }
 
     return ESP_OK;
 }
 
-static esp_err_t pmu_read_locked(pmu_status_t *out)
-{
+static esp_err_t pmu_read_locked(pmu_status_t *out) {
     if (s_dev == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -466,7 +451,6 @@ static esp_err_t pmu_read_locked(pmu_status_t *out)
     if (s_cache_valid &&
         now >= s_cache_us &&
         (now - s_cache_us) < CACHE_US) {
-
         *out = s_cache;
         return ESP_OK;
     }
@@ -495,8 +479,8 @@ static esp_err_t pmu_read_locked(pmu_status_t *out)
     pmu_status_t status = {
         .present = (status1 & STATUS1_BAT_PRESENT) != 0,
         .charging =
-            (status2 & STATUS2_BAT_CURRENT_MASK) ==
-            STATUS2_BAT_CHARGING,
+        (status2 & STATUS2_BAT_CURRENT_MASK) ==
+        STATUS2_BAT_CHARGING,
         .vbus = (status1 & STATUS1_VBUS_GOOD) != 0,
         .percent = -1,
         .millivolts = 0,
@@ -506,7 +490,7 @@ static esp_err_t pmu_read_locked(pmu_status_t *out)
     // Failure to read these does not invalidate the basic power status.
     if (status.present) {
         esp_err_t percent_err =
-            read_battery_percent_locked(&status.percent);
+                read_battery_percent_locked(&status.percent);
 
         if (percent_err != ESP_OK) {
             ESP_LOGW(
@@ -517,7 +501,7 @@ static esp_err_t pmu_read_locked(pmu_status_t *out)
         }
 
         esp_err_t voltage_err =
-            read_battery_voltage_locked(&status.millivolts);
+                read_battery_voltage_locked(&status.millivolts);
 
         if (voltage_err != ESP_OK) {
             ESP_LOGW(
@@ -540,8 +524,7 @@ static esp_err_t pmu_read_locked(pmu_status_t *out)
     return ESP_OK;
 }
 
-esp_err_t pmu_read(pmu_status_t *out)
-{
+esp_err_t pmu_read(pmu_status_t *out) {
     if (out == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -575,23 +558,23 @@ static const uint16_t INPUT_CURRENT_TABLE[] = {
 //
 // Codes 0..3 are reserved / unsupported.
 static const uint16_t CHARGE_CURRENT_TABLE[] = {
-    0,      // 0
-    0,      // 1
-    0,      // 2
-    0,      // 3
-    100,    // 4
-    125,    // 5
-    150,    // 6
-    175,    // 7
-    200,    // 8
-    300,    // 9
-    400,    // 10
-    500,    // 11
-    600,    // 12
-    700,    // 13
-    800,    // 14
-    900,    // 15
-    1000,   // 16
+    0, // 0
+    0, // 1
+    0, // 2
+    0, // 3
+    100, // 4
+    125, // 5
+    150, // 6
+    175, // 7
+    200, // 8
+    300, // 9
+    400, // 10
+    500, // 11
+    600, // 12
+    700, // 13
+    800, // 14
+    900, // 15
+    1000, // 16
 };
 
 // -----------------------------------------------------------------------------
@@ -600,8 +583,7 @@ static const uint16_t CHARGE_CURRENT_TABLE[] = {
 
 static esp_err_t pmu_charge_limits_locked(
     uint16_t *input_ma,
-    uint16_t *charge_ma)
-{
+    uint16_t *charge_ma) {
     if (s_dev == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -619,11 +601,10 @@ static esp_err_t pmu_charge_limits_locked(
     }
 
     const uint8_t input_code =
-        value & INPUT_CUR_MASK;
+            value & INPUT_CUR_MASK;
 
     if (input_code >=
         sizeof(INPUT_CURRENT_TABLE) / sizeof(INPUT_CURRENT_TABLE[0])) {
-
         ESP_LOGW(
             TAG,
             "Reserved input current limit code: %u",
@@ -634,7 +615,7 @@ static esp_err_t pmu_charge_limits_locked(
     }
 
     const uint16_t input_current =
-        INPUT_CURRENT_TABLE[input_code];
+            INPUT_CURRENT_TABLE[input_code];
 
     // Read the battery charging current.
     err = read_reg_locked(
@@ -647,12 +628,11 @@ static esp_err_t pmu_charge_limits_locked(
     }
 
     const uint8_t charge_code =
-        value & ICC_CHG_MASK;
+            value & ICC_CHG_MASK;
 
     if (charge_code >=
         sizeof(CHARGE_CURRENT_TABLE) / sizeof(CHARGE_CURRENT_TABLE[0]) ||
         CHARGE_CURRENT_TABLE[charge_code] == 0) {
-
         ESP_LOGW(
             TAG,
             "Reserved charging current code: %u",
@@ -670,8 +650,7 @@ static esp_err_t pmu_charge_limits_locked(
 
 esp_err_t pmu_charge_limits(
     uint16_t *input_ma,
-    uint16_t *charge_ma)
-{
+    uint16_t *charge_ma) {
     if (input_ma == NULL || charge_ma == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -692,12 +671,10 @@ esp_err_t pmu_charge_limits(
 // Charging current configuration
 // -----------------------------------------------------------------------------
 
-esp_err_t pmu_set_charge_current(uint16_t ma)
-{
+esp_err_t pmu_set_charge_current(uint16_t ma) {
     // Reject requests outside the board's configured safety limits.
     if (ma < PMU_MIN_CHARGE_CURRENT_MA ||
         ma > PMU_MAX_CHARGE_CURRENT_MA) {
-
         ESP_LOGW(
             TAG,
             "Requested charging current %u mA is outside allowed range %u..%u mA",
@@ -762,8 +739,8 @@ esp_err_t pmu_set_charge_current(uint16_t ma)
     }
 
     // Preserve bits outside the charging current field.
-    const uint8_t updated = (uint8_t)(
-        (current & (uint8_t)~ICC_CHG_MASK) |
+    const uint8_t updated = (uint8_t) (
+        (current & (uint8_t) ~ICC_CHG_MASK) |
         selected_code
     );
 

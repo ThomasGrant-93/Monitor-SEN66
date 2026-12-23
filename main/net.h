@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include <stdbool.h>
@@ -15,76 +14,76 @@ typedef enum {
 } net_state_t;
 
 /**
- * @brief Инициализирует ESP-NETIF, event loop, Wi-Fi и retry timer.
+ * @brief Initialize ESP-NETIF, the event loop, Wi-Fi and the retry timer.
  *
- * Вызывается один раз при старте приложения.
- * Повторный вызов после успешной инициализации безопасен.
+ * Called once at application startup.
+ * Calling it again after a successful initialization is safe.
  */
 esp_err_t net_init(void);
 
 /**
- * @brief Запускает сеть согласно сохранённым настройкам.
+ * @brief Start the network according to the saved settings.
  *
- * При наличии Wi-Fi credentials запускает STA.
- * При отсутствии credentials запускает конфигурационную AP.
+ * With Wi-Fi credentials it starts STA.
+ * Without credentials it starts the configuration AP.
  *
- * Повторный вызов при уже работающем Wi-Fi ничего не меняет.
- * Для применения новых credentials требуется перезапуск сети.
+ * Calling it again while Wi-Fi is already running changes nothing.
+ * Applying new credentials requires the network to be restarted.
  */
 esp_err_t net_start(void);
 
 /**
- * @brief Возвращает текущее состояние сетевого подключения.
+ * @brief Return the current network connection state.
  */
 net_state_t net_state(void);
 
 /**
- * @brief Возвращает указатель на текущий IPv4-адрес.
+ * @brief Return a pointer to the current IPv4 address.
  *
- * Возвращаемый буфер принадлежит net-модулю.
- * Для безопасного чтения из другой задачи предпочтительно использовать
- * net_ip_copy().
+ * The returned buffer belongs to the net module.
+ * To read it safely from another task, prefer net_ip_copy().
  */
 const char *net_ip(void);
 
 /**
- * @brief Копирует текущий IP в пользовательский буфер.
+ * @brief Copy the current IP into a caller-supplied buffer.
  *
- * Возвращает ESP_ERR_INVALID_SIZE, если буфер слишком мал.
- * Пустая строка означает отсутствие полученного IP.
+ * Returns ESP_ERR_INVALID_SIZE if the buffer is too small.
+ * An empty string means no IP has been obtained.
  */
 esp_err_t net_ip_copy(char *buffer, size_t size);
 
 /**
- * @brief Возвращает RSSI подключённой Wi-Fi сети в dBm.
+ * @brief Return the RSSI of the connected Wi-Fi network in dBm.
  *
- * Возвращает 0, если STA не подключена.
+ * Returns 0 if STA is not connected.
  */
 int net_rssi(void);
 
 /**
- * @brief Стабильный идентификатор устройства на основе MAC.
+ * @brief Stable device identifier derived from the MAC.
  *
- * Формат: sen66-a1b2c3
+ * Format: sen66-a1b2c3
  */
 const char *net_device_id(void);
 
 /**
- * @brief SSID конфигурационной точки доступа.
+ * @brief SSID of the configuration access point.
  */
 const char *net_ap_ssid(void);
 
 /**
- * @brief Включает или отключает энергосбережение Wi-Fi.
+ * @brief Enable or disable Wi-Fi power saving.
  *
- * Настройка сохраняется и до запуска Wi-Fi, если функция вызвана заранее.
+ * The setting is remembered even before Wi-Fi starts, if the function is
+ * called ahead of time.
  */
 void net_set_power_save(bool enabled);
 
 /**
- * @brief Регистрирует callback успешной синхронизации времени по SNTP.
+ * @brief Register a callback for a successful SNTP time synchronization.
  *
- * Callback вызывается из контекста SNTP. Он должен быть коротким
- * и не выполнять длительных блокирующих операций.
+ * The callback runs in the SNTP context. It must be short and must not
+ * perform lengthy blocking operations.
  */
 void net_set_time_sync_cb(void (*cb)(void));

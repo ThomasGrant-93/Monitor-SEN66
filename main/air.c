@@ -97,8 +97,7 @@ static const air_metric_t k_overall[] = {
 // Sample initialization
 // -----------------------------------------------------------------------------
 
-void air_sample_clear(air_sample_t *s)
-{
+void air_sample_clear(air_sample_t *s) {
     if (s == NULL) {
         return;
     }
@@ -115,46 +114,43 @@ void air_sample_clear(air_sample_t *s)
 // Metric metadata
 // -----------------------------------------------------------------------------
 
-const char *air_metric_key(air_metric_t m)
-{
+const char *air_metric_key(air_metric_t m) {
     switch (m) {
-        case AIR_PM1:    return "pm1";
-        case AIR_PM25:   return "pm25";
-        case AIR_PM4:    return "pm4";
-        case AIR_PM10:   return "pm10";
-        case AIR_HUM:    return "humidity";
-        case AIR_TEMP:   return "temperature";
-        case AIR_VOC:    return "voc";
-        case AIR_NOX:    return "nox";
-        case AIR_CO2:    return "co2";
-        case AIR_NOISE:  return "noise";
+        case AIR_PM1: return "pm1";
+        case AIR_PM25: return "pm25";
+        case AIR_PM4: return "pm4";
+        case AIR_PM10: return "pm10";
+        case AIR_HUM: return "humidity";
+        case AIR_TEMP: return "temperature";
+        case AIR_VOC: return "voc";
+        case AIR_NOX: return "nox";
+        case AIR_CO2: return "co2";
+        case AIR_NOISE: return "noise";
 
         default:
             return "?";
     }
 }
 
-const char *air_metric_label(air_metric_t m)
-{
+const char *air_metric_label(air_metric_t m) {
     switch (m) {
-        case AIR_PM1:    return "PM1.0";
-        case AIR_PM25:   return "PM2.5";
-        case AIR_PM4:    return "PM4.0";
-        case AIR_PM10:   return "PM10";
-        case AIR_HUM:    return "Humidity";
-        case AIR_TEMP:   return "Temperature";
-        case AIR_VOC:    return "VOC";
-        case AIR_NOX:    return "NOx";
-        case AIR_CO2:    return "CO2";
-        case AIR_NOISE:  return "Noise";
+        case AIR_PM1: return "PM1.0";
+        case AIR_PM25: return "PM2.5";
+        case AIR_PM4: return "PM4.0";
+        case AIR_PM10: return "PM10";
+        case AIR_HUM: return "Humidity";
+        case AIR_TEMP: return "Temperature";
+        case AIR_VOC: return "VOC";
+        case AIR_NOX: return "NOx";
+        case AIR_CO2: return "CO2";
+        case AIR_NOISE: return "Noise";
 
         default:
             return "?";
     }
 }
 
-const char *air_metric_unit_ui(air_metric_t m)
-{
+const char *air_metric_unit_ui(air_metric_t m) {
     switch (m) {
         case AIR_PM1:
         case AIR_PM25:
@@ -183,8 +179,7 @@ const char *air_metric_unit_ui(air_metric_t m)
     }
 }
 
-const char *air_metric_unit_ha(air_metric_t m)
-{
+const char *air_metric_unit_ha(air_metric_t m) {
     switch (m) {
         case AIR_PM1:
         case AIR_PM25:
@@ -213,8 +208,7 @@ const char *air_metric_unit_ha(air_metric_t m)
     }
 }
 
-int air_metric_decimals(air_metric_t m)
-{
+int air_metric_decimals(air_metric_t m) {
     switch (m) {
         case AIR_CO2:
         case AIR_VOC:
@@ -239,8 +233,7 @@ int air_metric_decimals(air_metric_t m)
 // Metric classification
 // -----------------------------------------------------------------------------
 
-air_level_t air_level(air_metric_t m, float value)
-{
+air_level_t air_level(air_metric_t m, float value) {
     if (m < 0 || m >= AIR_METRIC_COUNT || !isfinite(value)) {
         return AIR_LVL_UNKNOWN;
     }
@@ -270,21 +263,21 @@ air_level_t air_level(air_metric_t m, float value)
         //
         // Limit the distance before converting to int to avoid overflow.
         const float bad_threshold =
-            b->step * (float)(AIR_LVL_BAD - 1);
+                b->step * (float) (AIR_LVL_BAD - 1);
 
         if (distance >= bad_threshold) {
             return AIR_LVL_BAD;
         }
 
-        const int level = (int)(distance / b->step) + 1;
+        const int level = (int) (distance / b->step) + 1;
 
-        return (air_level_t)level;
+        return (air_level_t) level;
     }
 
     // Contaminant classification.
     for (int i = 0; i < 4; i++) {
         if (value < b->b[i]) {
-            return (air_level_t)i;
+            return (air_level_t) i;
         }
     }
 
@@ -295,40 +288,38 @@ air_level_t air_level(air_metric_t m, float value)
 // Level metadata
 // -----------------------------------------------------------------------------
 
-const char *air_level_text(air_level_t lvl)
-{
+const char *air_level_text(air_level_t lvl) {
     switch (lvl) {
-        case AIR_LVL_GOOD:     return "GOOD";
-        case AIR_LVL_FAIR:     return "FAIR";
+        case AIR_LVL_GOOD: return "GOOD";
+        case AIR_LVL_FAIR: return "FAIR";
         case AIR_LVL_MODERATE: return "MODERATE";
-        case AIR_LVL_POOR:     return "POOR";
-        case AIR_LVL_BAD:      return "VERY POOR";
+        case AIR_LVL_POOR: return "POOR";
+        case AIR_LVL_BAD: return "VERY POOR";
 
         default:
             return "---";
     }
 }
 
-uint32_t air_level_color(air_level_t lvl)
-{
+uint32_t air_level_color(air_level_t lvl) {
     switch (lvl) {
         case AIR_LVL_GOOD:
-            return 0x22C55E;  // Green
+            return 0x22C55E; // Green
 
         case AIR_LVL_FAIR:
-            return 0xA3E635;  // Lime
+            return 0xA3E635; // Lime
 
         case AIR_LVL_MODERATE:
-            return 0xFACC15;  // Yellow
+            return 0xFACC15; // Yellow
 
         case AIR_LVL_POOR:
-            return 0xF97316;  // Orange
+            return 0xF97316; // Orange
 
         case AIR_LVL_BAD:
-            return 0xEF4444;  // Red
+            return 0xEF4444; // Red
 
         default:
-            return 0x475569;  // Gray
+            return 0x475569; // Gray
     }
 }
 
@@ -342,8 +333,7 @@ uint32_t air_level_color(air_level_t lvl)
 // no valid overall air quality metrics.
 static air_metric_t air_overall_find(
     const air_sample_t *s,
-    air_level_t *level_out)
-{
+    air_level_t *level_out) {
     if (level_out != NULL) {
         *level_out = AIR_LVL_UNKNOWN;
     }
@@ -377,8 +367,7 @@ static air_metric_t air_overall_find(
     return driver;
 }
 
-air_level_t air_overall(const air_sample_t *s)
-{
+air_level_t air_overall(const air_sample_t *s) {
     air_level_t level;
 
     air_overall_find(s, &level);
@@ -386,8 +375,7 @@ air_level_t air_overall(const air_sample_t *s)
     return level;
 }
 
-air_metric_t air_overall_driver(const air_sample_t *s)
-{
+air_metric_t air_overall_driver(const air_sample_t *s) {
     return air_overall_find(s, NULL);
 }
 
@@ -395,14 +383,13 @@ air_metric_t air_overall_driver(const air_sample_t *s)
 // Gauge configuration
 // -----------------------------------------------------------------------------
 
-float air_gauge_min(air_metric_t m)
-{
+float air_gauge_min(air_metric_t m) {
     switch (m) {
         case AIR_CO2:
-            return 400.0f;  // Typical outdoor CO2 baseline.
+            return 400.0f; // Typical outdoor CO2 baseline.
 
         case AIR_NOISE:
-            return 30.0f;   // Fan noise establishes the approximate floor.
+            return 30.0f; // Fan noise establishes the approximate floor.
 
         case AIR_TEMP:
             return 0.0f;
@@ -412,8 +399,7 @@ float air_gauge_min(air_metric_t m)
     }
 }
 
-float air_gauge_max(air_metric_t m)
-{
+float air_gauge_max(air_metric_t m) {
     switch (m) {
         case AIR_PM1:
         case AIR_PM25:

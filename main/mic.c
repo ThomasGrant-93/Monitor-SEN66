@@ -1,4 +1,3 @@
-
 #include "mic.h"
 
 #include <math.h>
@@ -13,6 +12,7 @@
 
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -38,6 +38,12 @@
 
 #define I2C_TIMEOUT_MS              100
 #define I2S_READ_TIMEOUT_MS         500
+
+// Report a measurement as unavailable when no complete window has arrived for
+// this long. The task produces one window every WINDOW_MS, so this tolerates
+// several dropped reads but never presents a frozen level as a live reading
+// when the I2S RX path dies at runtime.
+#define MEASUREMENT_STALE_US        (2000000LL)
 
 #define MIC_FLOOR_DBFS              (-96.0f)
 
@@ -117,6 +123,10 @@ static portMUX_TYPE s_data_mux = portMUX_INITIALIZER_UNLOCKED;
 static float s_level_dbfs = NAN;
 static float s_peak_dbfs = NAN;
 
+// Timestamp of the last complete measurement window, in microseconds.
+// Zero means that no window has ever been produced.
+static int64_t s_level_time_us;
+
 static uint32_t s_reads;
 static uint32_t s_fails;
 
@@ -124,8 +134,7 @@ static uint32_t s_fails;
 // Status and measurements synchronization
 // -----------------------------------------------------------------------------
 
-static void set_status(const char *status)
-{
+static void set_status(const char *status) {
     if (status == NULL) {
         return;
     }
@@ -142,25 +151,41 @@ static void set_status(const char *status)
     portEXIT_CRITICAL(&s_data_mux);
 }
 
-static void set_measurement(float level, float peak)
-{
+static void set_measurement(float level, float peak) {
     portENTER_CRITICAL(&s_data_mux);
 
     s_level_dbfs = level;
     s_peak_dbfs = peak;
 
+    if (!isnan(level)) {
+        s_level_time_us = esp_timer_get_time();
+    }
+
     portEXIT_CRITICAL(&s_data_mux);
 }
 
-static void count_read(void)
-{
+// Return a measurement, or NAN when the last window is too old to be trusted.
+// Must be called while holding s_data_mux.
+static float measurement_value(float value) {
+    if (isnan(value)) {
+        return NAN;
+    }
+
+    if (s_level_time_us == 0 ||
+        esp_timer_get_time() - s_level_time_us > MEASUREMENT_STALE_US) {
+        return NAN;
+    }
+
+    return value;
+}
+
+static void count_read(void) {
     portENTER_CRITICAL(&s_data_mux);
     s_reads++;
     portEXIT_CRITICAL(&s_data_mux);
 }
 
-static uint32_t count_failure(void)
-{
+static uint32_t count_failure(void) {
     portENTER_CRITICAL(&s_data_mux);
 
     s_fails++;
@@ -175,8 +200,7 @@ static uint32_t count_failure(void)
 // I2C register access
 // -----------------------------------------------------------------------------
 
-static esp_err_t reg_write(uint8_t reg, uint8_t value)
-{
+static esp_err_t reg_write(uint8_t reg, uint8_t value) {
     if (s_dev == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -198,8 +222,7 @@ static esp_err_t reg_write(uint8_t reg, uint8_t value)
 // Codec input selection
 // -----------------------------------------------------------------------------
 
-static esp_err_t codec_select_inputs(uint8_t *out_clock_off)
-{
+static esp_err_t codec_select_inputs(uint8_t *out_clock_off) {
     if (out_clock_off == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -263,7 +286,7 @@ static esp_err_t codec_select_inputs(uint8_t *out_clock_off)
      *
      * The official ES7210 driver clears clock mask 0x0B for this group.
      */
-    clock_off &= (uint8_t)~0x0B;
+    clock_off &= (uint8_t) ~0x0B;
 
     ESP_RETURN_ON_ERROR(
         reg_write(REG_MIC12_POWER, 0x00),
@@ -287,7 +310,7 @@ static esp_err_t codec_select_inputs(uint8_t *out_clock_off)
      *
      * The official ES7210 driver clears clock mask 0x15 for this group.
      */
-    clock_off &= (uint8_t)~0x15;
+    clock_off &= (uint8_t) ~0x15;
 
     ESP_RETURN_ON_ERROR(
         reg_write(REG_MIC34_POWER, 0x00),
@@ -327,8 +350,7 @@ static esp_err_t codec_select_inputs(uint8_t *out_clock_off)
 // ES7210 configuration
 // -----------------------------------------------------------------------------
 
-static esp_err_t codec_configure(uint8_t *out_clock_off)
-{
+static esp_err_t codec_configure(uint8_t *out_clock_off) {
     if (out_clock_off == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -519,8 +541,7 @@ static esp_err_t codec_configure(uint8_t *out_clock_off)
 // Codec start / stop
 // -----------------------------------------------------------------------------
 
-static esp_err_t codec_start(uint8_t clock_off)
-{
+static esp_err_t codec_start(uint8_t clock_off) {
     /*
      * Restore the clock configuration for selected microphones.
      */
@@ -611,8 +632,7 @@ static esp_err_t codec_start(uint8_t clock_off)
     return ESP_OK;
 }
 
-static void codec_power_down(void)
-{
+static void codec_power_down(void) {
     if (s_dev == NULL) {
         return;
     }
@@ -621,25 +641,24 @@ static void codec_power_down(void)
      * Best-effort shutdown. Do not replace the original error with a
      * cleanup error.
      */
-    (void)reg_write(REG_MIC1_POWER, 0xFF);
-    (void)reg_write(REG_MIC2_POWER, 0xFF);
-    (void)reg_write(REG_MIC3_POWER, 0xFF);
-    (void)reg_write(REG_MIC4_POWER, 0xFF);
+    (void) reg_write(REG_MIC1_POWER, 0xFF);
+    (void) reg_write(REG_MIC2_POWER, 0xFF);
+    (void) reg_write(REG_MIC3_POWER, 0xFF);
+    (void) reg_write(REG_MIC4_POWER, 0xFF);
 
-    (void)reg_write(REG_MIC12_POWER, 0xFF);
-    (void)reg_write(REG_MIC34_POWER, 0xFF);
+    (void) reg_write(REG_MIC12_POWER, 0xFF);
+    (void) reg_write(REG_MIC34_POWER, 0xFF);
 
-    (void)reg_write(REG_ANALOG, 0xC0);
-    (void)reg_write(REG_CLOCK_OFF, 0x7F);
-    (void)reg_write(REG_POWER_DOWN, 0x07);
+    (void) reg_write(REG_ANALOG, 0xC0);
+    (void) reg_write(REG_CLOCK_OFF, 0x7F);
+    (void) reg_write(REG_POWER_DOWN, 0x07);
 }
 
 // -----------------------------------------------------------------------------
 // Initialization rollback
 // -----------------------------------------------------------------------------
 
-static void cleanup_init(void)
-{
+static void cleanup_init(void) {
     /*
      * Stop the codec before disabling the RX channel.
      * The TX channel belongs to sound.c and remains enabled.
@@ -687,9 +706,8 @@ static void cleanup_init(void)
 // Measurement task
 // -----------------------------------------------------------------------------
 
-static void mic_task(void *arg)
-{
-    (void)arg;
+static void mic_task(void *arg) {
+    (void) arg;
 
     /*
      * 256 stereo frames:
@@ -701,7 +719,7 @@ static void mic_task(void *arg)
     static int16_t buffer[READ_BUFFER_FRAMES * I2S_CHANNELS];
 
     const int frames_per_window =
-        SAMPLE_RATE * WINDOW_MS / 1000;
+            SAMPLE_RATE * WINDOW_MS / 1000;
 
     int64_t sum_squares = 0;
     int window_samples = 0;
@@ -782,10 +800,10 @@ static void mic_task(void *arg)
              */
             const int32_t sample = buffer[i * I2S_CHANNELS];
 
-            sum_squares += (int64_t)sample * sample;
+            sum_squares += (int64_t) sample * sample;
 
             const int32_t absolute =
-                sample < 0 ? -sample : sample;
+                    sample < 0 ? -sample : sample;
 
             if (absolute > peak) {
                 peak = absolute;
@@ -795,7 +813,7 @@ static void mic_task(void *arg)
 
             if (window_samples >= frames_per_window) {
                 const double rms = sqrt(
-                    (double)sum_squares / (double)window_samples
+                    (double) sum_squares / (double) window_samples
                 );
 
                 float level_dbfs = MIC_FLOOR_DBFS;
@@ -803,12 +821,12 @@ static void mic_task(void *arg)
 
                 if (rms > 0.5) {
                     level_dbfs =
-                        20.0f * log10f((float)(rms / 32768.0));
+                            20.0f * log10f((float) (rms / 32768.0));
                 }
 
                 if (peak > 0) {
                     peak_dbfs =
-                        20.0f * log10f((float)peak / 32768.0f);
+                            20.0f * log10f((float) peak / 32768.0f);
                 }
 
                 set_measurement(level_dbfs, peak_dbfs);
@@ -825,8 +843,7 @@ static void mic_task(void *arg)
 // Public API
 // -----------------------------------------------------------------------------
 
-esp_err_t mic_init(i2c_master_bus_handle_t bus)
-{
+esp_err_t mic_init(i2c_master_bus_handle_t bus) {
     if (bus == NULL) {
         set_status("invalid I2C bus");
         return ESP_ERR_INVALID_ARG;
@@ -842,11 +859,16 @@ esp_err_t mic_init(i2c_master_bus_handle_t bus)
     }
 
     /*
-     * sound_init() must complete first because it creates the shared
-     * full-duplex I2S channels and starts the TX clock generator.
+     * The shared I2S clock core must be running: the ES7210 is configured as
+     * an I2S slave and relies on the MCLK/BCLK/WS generated by the TX channel
+     * owned by sound.c.
+     *
+     * This deliberately does NOT require the ES8311 output stage. The speech
+     * codec has nothing to do with MCLK generation, so an ES8311 failure must
+     * not take the microphone down with it.
      */
-    if (!sound_available()) {
-        set_status("sound module not initialized");
+    if (!sound_clocks_ready()) {
+        set_status("shared I2S clocks are not running");
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -983,6 +1005,7 @@ esp_err_t mic_init(i2c_master_bus_handle_t bus)
 
     s_level_dbfs = NAN;
     s_peak_dbfs = NAN;
+    s_level_time_us = 0;
     s_reads = 0;
     s_fails = 0;
 
@@ -1011,8 +1034,7 @@ fail:
     return err;
 }
 
-bool mic_available(void)
-{
+bool mic_available(void) {
     portENTER_CRITICAL(&s_data_mux);
     const bool ready = s_ready;
     portEXIT_CRITICAL(&s_data_mux);
@@ -1020,26 +1042,23 @@ bool mic_available(void)
     return ready;
 }
 
-float mic_level_dbfs(void)
-{
+float mic_level_dbfs(void) {
     portENTER_CRITICAL(&s_data_mux);
-    const float value = s_level_dbfs;
+    const float value = measurement_value(s_level_dbfs);
     portEXIT_CRITICAL(&s_data_mux);
 
     return value;
 }
 
-float mic_peak_dbfs(void)
-{
+float mic_peak_dbfs(void) {
     portENTER_CRITICAL(&s_data_mux);
-    const float value = s_peak_dbfs;
+    const float value = measurement_value(s_peak_dbfs);
     portEXIT_CRITICAL(&s_data_mux);
 
     return value;
 }
 
-const char *mic_status(void)
-{
+const char *mic_status(void) {
     static char status[96];
 
     portENTER_CRITICAL(&s_data_mux);
@@ -1047,6 +1066,7 @@ const char *mic_status(void)
     const bool ready = s_ready;
     const uint32_t reads = s_reads;
     const uint32_t fails = s_fails;
+    const bool stale = ready && isnan(measurement_value(s_level_dbfs));
 
     if (!ready) {
         snprintf(
@@ -1063,12 +1083,24 @@ const char *mic_status(void)
         return status;
     }
 
+    if (stale) {
+        snprintf(
+            status,
+            sizeof(status),
+            "no live measurements (%lu reads, %lu errors)",
+            (unsigned long) reads,
+            (unsigned long) fails
+        );
+
+        return status;
+    }
+
     snprintf(
         status,
         sizeof(status),
         "ok (%lu reads, %lu errors)",
-        (unsigned long)reads,
-        (unsigned long)fails
+        (unsigned long) reads,
+        (unsigned long) fails
     );
 
     return status;
