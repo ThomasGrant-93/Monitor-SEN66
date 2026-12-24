@@ -50,26 +50,34 @@ uint32_t diag_event_count(void);
 
 // Fill `out` with a snapshot of the device.
 //
-// It mutates nothing and holds no lock of its own, but "cheap and
-// non-blocking" was wrong and is not repeated here. Two of the accessors it
-// reads are not bounded:
+// It mutates nothing and holds no lock across anything slow, but it is NOT the
+// blocking collector any more: it copies the last cached system snapshot (see
+// diag_system_refresh()), overlays the UI-owned half the LVGL task published
+// (diag_publish_ui_debug()) and reads the event count. Every step is a bounded
+// copy under a short critical section, so it is safe from ANY task, including
+// the LVGL timer and the HTTP server during an OTA upload.
 //
-//   * sen66_present() takes the SEN66 mutex with an infinite timeout, and the
-//     sensor task can hold it for about a second while it recovers a sensor
-//     that stopped answering;
-//   * settings_snapshot() takes the settings mutex with an infinite timeout,
-//     and the web task can hold it for about a second while it commits the
-//     blob to NVS.
-//
-// It also reads the PMU (I2C on the display bus, up to four transactions with
-// a 100 ms wait each), although a two-second cache makes the I2C path the less
-// common one. The measurement behind this paragraph, and why the call cannot
-// simply move to another task, are in the diagnostics section of CLAUDE.md.
-//
-// Call it from the LVGL task, where the UI-owned state it reads (the power and
-// care debug structs) is written, and at a low rate: once per few seconds, not
-// once per frame.
+// A cache that has not been filled yet reads as "not reported": the subsystem
+// availabilities stay UNKNOWN and the have_* flags stay false, never as a
+// fabricated zero.
 void diag_collect(diag_snapshot_t *out);
+
+// Rebuild the cached system snapshot. THIS is the blocking half: it calls the
+// subsystem accessors, reads the PMU over I2C and walks the firmware
+// partitions. It never takes the settings mutex -- the UI-owned care values
+// come from the published UI half instead -- so the worst case is a short
+// subsystem flag read, and it is bounded.
+//
+// NOT for the LVGL task. Call it from the sensor task on its existing cadence;
+// see the diagnostics section of CLAUDE.md for why that cannot delay
+// acquisition.
+void diag_system_refresh(void);
+
+// Publish the UI-owned half of the diagnostics, collected by the LVGL task with
+// ui_debug_collect(). Bounded copy under a short critical section; safe from
+// any task. NULL clears it back to "not reported".
+struct ui_debug_snapshot;
+void diag_publish_ui_debug(const struct ui_debug_snapshot *ui);
 
 // Render the event log as a JSON array into `buf`. Bounded and terminated,
 // exactly like the pure formatter it wraps.

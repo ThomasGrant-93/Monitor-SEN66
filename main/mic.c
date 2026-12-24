@@ -1058,8 +1058,10 @@ float mic_peak_dbfs(void) {
     return value;
 }
 
-const char *mic_status(void) {
-    static char status[96];
+void mic_status_text(char *buf, size_t len) {
+    if (buf == NULL || len == 0U) {
+        return;
+    }
 
     portENTER_CRITICAL(&s_data_mux);
 
@@ -1068,40 +1070,34 @@ const char *mic_status(void) {
     const uint32_t fails = s_fails;
     const bool stale = ready && isnan(measurement_value(s_level_dbfs));
 
+    // Formatted inside the section, into the caller's buffer: the whole
+    // sentence is produced atomically, so a second reader cannot observe a
+    // half-written one. The formats are integer-only, so this does not
+    // allocate while interrupts are off.
     if (!ready) {
         snprintf(
-            status,
-            sizeof(status),
+            buf,
+            len,
             "%s",
             s_status_text
         );
-    }
-
-    portEXIT_CRITICAL(&s_data_mux);
-
-    if (!ready) {
-        return status;
-    }
-
-    if (stale) {
+    } else if (stale) {
         snprintf(
-            status,
-            sizeof(status),
+            buf,
+            len,
             "no live measurements (%lu reads, %lu errors)",
             (unsigned long) reads,
             (unsigned long) fails
         );
-
-        return status;
+    } else {
+        snprintf(
+            buf,
+            len,
+            "ok (%lu reads, %lu errors)",
+            (unsigned long) reads,
+            (unsigned long) fails
+        );
     }
 
-    snprintf(
-        status,
-        sizeof(status),
-        "ok (%lu reads, %lu errors)",
-        (unsigned long) reads,
-        (unsigned long) fails
-    );
-
-    return status;
+    portEXIT_CRITICAL(&s_data_mux);
 }

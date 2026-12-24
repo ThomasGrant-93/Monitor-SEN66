@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 
 #include "driver/i2c_master.h"
 #include "esp_err.h"
@@ -41,9 +42,15 @@ float mic_level_dbfs(void);
 float mic_peak_dbfs(void);
 
 /**
- * @brief Returns a short diagnostic status string.
+ * @brief Writes a short diagnostic status string into `buf`.
  *
  * Before initialization this contains the last initialization error.
  * After initialization it includes successful read and error counters.
+ *
+ * The text is formatted under the microphone's own lock into the CALLER's
+ * buffer, so a caller always gets one consistent sentence. (This used to return
+ * a pointer to a shared static that was rewritten outside the lock, which meant
+ * two tasks reading it at once could each see the other's half-written bytes.)
+ * `buf` is always NUL-terminated when `len` is not zero.
  */
-const char *mic_status(void);
+void mic_status_text(char *buf, size_t len);

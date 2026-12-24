@@ -508,3 +508,46 @@ bool air_history_range(
 
     return true;
 }
+
+// -----------------------------------------------------------------------------
+// Window state
+// -----------------------------------------------------------------------------
+
+air_window_state_t air_history_window_state(int valid, int points, bool live,
+                                            bool stale) {
+    // Clamp so a caller cannot pass a state that does not exist: the chart
+    // draws `points` points and at most that many can carry a value.
+    if (points <= 0) {
+        points = 1;
+    }
+
+    if (valid < 0) {
+        valid = 0;
+    } else if (valid > points) {
+        valid = points;
+    }
+
+    // Nothing current and nothing stored: the source is not reporting at all.
+    if (!live && valid == 0) {
+        return AIR_WIN_UNAVAILABLE;
+    }
+
+    // A stale reading is about the reading, not the window: the stored samples
+    // are what they are and the line still draws them.
+    if (stale) {
+        return AIR_WIN_STALE;
+    }
+
+    // A current reading but an empty window.
+    if (valid == 0) {
+        return AIR_WIN_GAP;
+    }
+
+    // Some points but not all: startup, or a gap inside the window. Never
+    // "no data", because there is data.
+    if (valid < points) {
+        return AIR_WIN_PARTIAL;
+    }
+
+    return AIR_WIN_COMPLETE;
+}

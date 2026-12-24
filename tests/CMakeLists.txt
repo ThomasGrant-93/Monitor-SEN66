@@ -72,3 +72,20 @@ target_include_directories(test_diag PRIVATE ${REPO_ROOT}/main)
 target_compile_options(test_diag PRIVATE -Wall -Wextra)
 
 add_test(NAME diag COMMAND test_diag)
+
+# Air quality classification and the history window: the two pure behaviours the
+# Overview and History pages depend on. `air` is the overall level and its
+# driver (which must ignore a missing CO2); `history` is the window state word
+# (a series with data is never "no data").
+add_executable(test_air
+        test_air.c
+        ${REPO_ROOT}/main/air.c
+        ${REPO_ROOT}/main/history.c
+)
+target_include_directories(test_air PRIVATE ${REPO_ROOT}/main)
+target_compile_options(test_air PRIVATE -Wall -Wextra)
+
+# history.c scales its samples with lrintf.
+target_link_libraries(test_air PRIVATE m)
+
+add_test(NAME air COMMAND test_air)

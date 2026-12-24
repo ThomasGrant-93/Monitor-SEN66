@@ -70,6 +70,11 @@ static const char *TAG = "app";
 // in ui_timer_cb.
 #define SYS_SNAPSHOT_PERIOD_S     5U
 
+// How often the sensor task rebuilds the cached system diagnostics the System
+// page and the web panel read. Two seconds keeps the page fresh without doing
+// the collection on every 500 ms poll; see diag_system_refresh().
+#define DIAG_REFRESH_PERIOD_S     2U
+
 #define VALID_EPOCH_MIN           ((time_t)1700000000)
 
 /* -------------------------------------------------------------------------- */
@@ -818,6 +823,7 @@ static void sensor_task(void *arg) {
     int64_t next_pmu_poll_us = 0;
     int64_t next_voc_save_us = esp_timer_get_time() +
                                (int64_t) VOC_SAVE_PERIOD_S * 1000000LL;
+    int64_t next_diag_refresh_us = 0;
 
     bool on_battery = false;
 
@@ -971,7 +977,43 @@ static void sensor_task(void *arg) {
             }
         }
 
-        vTaskDelay(pdMS_TO_TICKS(SENSOR_POLL_PERIOD_MS));
+        /* Rebuild the cached system diagnostics: the one blocking collector on
+         * this task, and the reason the LVGL timer no longer calls one.
+         *
+         * It is bounded. The subsystem accessors are flag reads, the PMU goes
+         * through its two-second cache and the firmware partitions are read
+         * from the table the bootloader already parsed; the settings mutex is
+         * deliberately NOT taken, because the UI-owned care values now come
+         * from the half the LVGL task publishes (ui_debug_collect()). Worst
+         * case is one short SEN66 mutex wait -- this is the task that owns that
+         * mutex, so it can never be held against itself here -- and the 100 ms
+         * PMU I2C timeout when the two-second cache has expired.
+         *
+         * It runs LAST, after the acquisition, the history push and the MQTT
+         * publish, and the time it takes is subtracted from this iteration's
+         * delay. That is what makes "it cannot move the 500 ms acquisition
+         * cadence" a property of the code and not a hope: the loop period stays
+         * SENSOR_POLL_PERIOD_MS, so the next read starts when it would have
+         * anyway. A collection that somehow ran long only slows the loop; it
+         * never removes the delay, so it cannot turn into a busy spin. */
+        uint32_t poll_delay_ms = SENSOR_POLL_PERIOD_MS;
+
+        if (now_us >= next_diag_refresh_us) {
+            next_diag_refresh_us = now_us +
+                                   (int64_t) DIAG_REFRESH_PERIOD_S * 1000000LL;
+
+            const int64_t collect_start_us = esp_timer_get_time();
+            diag_system_refresh();
+            const uint32_t collect_ms =
+                    (uint32_t) ((esp_timer_get_time() - collect_start_us + 999) /
+                                1000);
+
+            if (collect_ms + 1U < poll_delay_ms) {
+                poll_delay_ms -= collect_ms;
+            }
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(poll_delay_ms));
     }
 }
 
@@ -1189,20 +1231,23 @@ static void ui_timer_cb(lv_timer_t *timer) {
     mqtt_known = true;
     mqtt_last = mq;
 
-    // The System page reads the same snapshot the support bundle is built from,
-    // so the panel and the web panel cannot disagree.
+    // The diagnostics split in two, because the two halves are owned by
+    // different tasks.
     //
-    // diag_collect() mutates nothing, but it is not non-blocking: two of the
-    // accessors it reads wait on a mutex with an infinite timeout, and the
-    // holders can take about a second (the sensor task recovering a SEN66 that
-    // stopped answering; the web task committing settings to NVS). It also
-    // reads the PMU, although a two-second cache usually spares the I2C. See
-    // diag.h for the measured detail.
-    //
-    // It runs here rather than in the sensor task on purpose: the power and
-    // care debug structs it reads are owned by this task, and moving the call
-    // would turn those into cross-task reads, which the UI's own invariant
-    // forbids. The cost is bounded and taken at 0.2 Hz, not per frame.
+    // This task owns the panel power state and the AMOLED care policy, so it
+    // collects its own debug state (a handful of its own variables) and
+    // publishes it: the diagnostics endpoints and the support bundle then read
+    // THAT copy through diag_collect() instead of reaching into the LVGL
+    // statics from another task.
+    ui_debug_snapshot_t ui_debug;
+    ui_debug_collect(&ui_debug);
+    diag_publish_ui_debug(&ui_debug);
+
+    // The System page reads the platform cache the sensor task fills (see
+    // diag_system_refresh()), overlaid with the UI half just published.
+    // diag_collect() is now two bounded struct copies and a counter read -- no
+    // mutex with an infinite timeout, no I2C, no NVS -- so it is safe here and
+    // safe while an OTA upload is running.
     //
     // The snapshot lives here rather than on the stack: this is the LVGL task,
     // whose stack is sized for rendering, not for a kilobyte struct.

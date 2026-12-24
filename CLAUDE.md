@@ -39,10 +39,15 @@ touch, PMU, RTC or audio**, and add to it whatever you learn.
   `air_metric_unit_ha`).
 - **No writing to NVS from the UI loop**: it freezes both cores for ~1 s.
   `settings_save()` is only called from the web server.
-- **Diagnostics never mutate anything and never hold the whole bundle.** Every
-  `diag_collect()` call only reads state other modules already publish
-  (`ui_idle_debug()`, `ui_care_debug()`, `sen66_read_status()`, `fw_ota_status()`,
-  `heap_caps_*`); the event ring is guarded by one `portMUX` in `diag.c` and is
+- **Diagnostics never mutate anything and never hold the whole bundle.** The
+  collection is split by owner: `diag_system_refresh()` (the blocking half —
+  subsystem flags, the PMU through its cache, the firmware partitions) runs on
+  the sensor task only, and `diag_collect()` — what the LVGL timer and the HTTP
+  server call — is two bounded struct copies and a counter read out of the
+  cache, with no mutex that can wait, no I2C, no NVS and no allocation. Every
+  input it uses is state another module already publishes (`ui_debug_collect()`,
+  `sen66_present()`, `sen66_read_status()`, `fw_ota_status()`, `heap_caps_*`);
+  the event ring is guarded by one `portMUX` in `diag.c` and is
   copied out before formatting. The support bundle is streamed chunk by chunk —
   each section rendered into one small buffer, `httpd_resp_send_chunk()` after
   it — because buffering a whole file in the ~40 KB of free internal RAM is not
@@ -238,11 +243,12 @@ Host tests for the pure logic. No board, no ESP-IDF and no LVGL:
 make test                               # or: ctest --test-dir tests/build
 ```
 
-Six binaries today: `oled_care` (AMOLED care policy), `fw_meta` (identity,
+Seven binaries today: `oled_care` (AMOLED care policy), `fw_meta` (identity,
 image parsing and the acceptance policy), `ota_state` (the update state
 machine), `boot_policy` (what confirms an image), `cfg_compat` (which saved
-settings blob may be loaded) and `diag` (the snapshot formatters and the
-bounded event ring). A module that is pure has to be in both
+settings blob may be loaded), `diag` (the snapshot formatters and the
+bounded event ring) and `air` (the overall classification and the history
+window state). A module that is pure has to be in both
 `tests/CMakeLists.txt` and `sim/CMakeLists.txt`: the simulator compiles the same
 sources, which is what keeps them free of ESP-IDF.
 

@@ -36,6 +36,30 @@ static ota_ctx_t s_ctx;
 static SemaphoreHandle_t s_session;
 static volatile bool s_cancel;
 
+// The state machine context is written by the upload task that owns the
+// session, and read from other tasks by fw_ota_status()/fw_ota_busy() (the
+// HTTP status endpoint and the UI's system page). Those reads used to take a
+// plain struct copy while a progress update could land inside it -- a data
+// race that can produce a torn (state, detail) pair or a progress value from
+// two different sessions.
+//
+// The guard is a short spinlock held ONLY around the (pure, O(1))
+// state-machine calls and the snapshot copy. It is never held across a flash
+// erase, a socket read, a log, a malloc or the JSON/formatting the caller does
+// afterwards, because the read side must never wait for a 2 MB transfer to
+// finish. There is no lock-order interaction: the session mutex is always
+// taken first and given last, and this one is always innermost and held for
+// microseconds.
+static portMUX_TYPE s_ctx_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void ctx_lock(void) {
+    portENTER_CRITICAL(&s_ctx_mux);
+}
+
+static void ctx_unlock(void) {
+    portEXIT_CRITICAL(&s_ctx_mux);
+}
+
 static const esp_partition_t *s_running;
 static uint32_t s_running_bytes;
 static fw_accept_policy_t s_policy;
@@ -121,7 +145,9 @@ static void diag_record(bool ok, ota_err_t err, const char *version,
 }
 
 esp_err_t fw_ota_init(void) {
+    ctx_lock();
     ota_state_init(&s_ctx);
+    ctx_unlock();
 
     if (s_session == NULL) {
         s_session = xSemaphoreCreateMutex();
@@ -195,13 +221,24 @@ const char *fw_ota_running_slot(void) {
 }
 
 void fw_ota_status(ota_ctx_t *out) {
-    if (out != NULL) {
-        *out = s_ctx;
+    if (out == NULL) {
+        return;
     }
+
+    // A bounded snapshot copy inside the short critical section: the caller
+    // formats a consistent record, and the upload task is never delayed by
+    // more than the copy itself.
+    ctx_lock();
+    *out = s_ctx;
+    ctx_unlock();
 }
 
 bool fw_ota_busy(void) {
-    return ota_state_busy(&s_ctx);
+    ctx_lock();
+    const bool busy = ota_state_busy(&s_ctx);
+    ctx_unlock();
+
+    return busy;
 }
 
 void fw_ota_request_cancel(void) {
@@ -223,10 +260,14 @@ static esp_err_t fail_session(esp_ota_handle_t handle, ota_err_t err,
     }
 
     if (detail != NULL) {
+        ctx_lock();
         ota_state_detail(&s_ctx, detail);
+        ctx_unlock();
     }
 
+    ctx_lock();
     ota_state_fail(&s_ctx, err, now_ms());
+    ctx_unlock();
     diag_record(false, err, version, FW_VERSION);
 
     return result;
@@ -244,7 +285,9 @@ esp_err_t fw_ota_receive(const fw_ota_source_t *source) {
     // One session at a time, decided here and not by the HTTP layer: a second
     // upload is refused immediately instead of racing for the same slot.
     if (xSemaphoreTake(s_session, 0) != pdTRUE) {
+        ctx_lock();
         ota_state_fail(&s_ctx, OTA_ERR_BUSY, now_ms());
+        ctx_unlock();
         ESP_LOGW(TAG, "Refused a second update session: one is already running");
         return ESP_ERR_INVALID_STATE;
     }
@@ -259,8 +302,10 @@ esp_err_t fw_ota_receive(const fw_ota_source_t *source) {
              (unsigned long) declared,
              target != NULL ? target->label : "(none)");
 
+    ctx_lock();
     ota_state_begin(&s_ctx, declared, target != NULL ? target->label : "",
                     now_ms());
+    ctx_unlock();
 
     if (target == NULL) {
         xSemaphoreGive(s_session);
@@ -315,7 +360,9 @@ esp_err_t fw_ota_receive(const fw_ota_source_t *source) {
         head_len += got;
     }
 
+    ctx_lock();
     ota_state_head_ready(&s_ctx);
+    ctx_unlock();
 
     fw_image_t img;
     fw_image_err_t image_err = fw_image_parse(head, sizeof(head), &img);
@@ -338,7 +385,9 @@ esp_err_t fw_ota_receive(const fw_ota_source_t *source) {
 
     ESP_LOGI(TAG, "Candidate accepted: %s %s", img.desc.project, img.desc.version);
 
+    ctx_lock();
     ota_state_metadata_ok(&s_ctx, img.desc.version, img.desc.project);
+    ctx_unlock();
 
     // 2. From here on the inactive slot is written. The running one is never
     //    touched: esp_ota_begin() refuses the partition being executed.
@@ -437,7 +486,9 @@ esp_err_t fw_ota_receive(const fw_ota_source_t *source) {
 
         if (written >= next_progress) {
             next_progress = written + FW_OTA_PROGRESS_STEP;
+            ctx_lock();
             ota_state_progress(&s_ctx, written);
+            ctx_unlock();
             if (source->progress != NULL) {
                 source->progress(source->ctx, written, declared);
             }
@@ -474,7 +525,11 @@ esp_err_t fw_ota_receive(const fw_ota_source_t *source) {
         }
     }
 
-    if (!ota_state_transition(&s_ctx, OTA_STATE_FINALIZING)) {
+    ctx_lock();
+    const bool to_finalizing = ota_state_transition(&s_ctx, OTA_STATE_FINALIZING);
+    ctx_unlock();
+
+    if (!to_finalizing) {
         const esp_err_t result =
                 fail_session(handle, OTA_ERR_FINALIZE, "bad_state",
                              img.desc.version, ESP_ERR_INVALID_STATE);
@@ -507,8 +562,10 @@ esp_err_t fw_ota_receive(const fw_ota_source_t *source) {
         return result;
     }
 
+    ctx_lock();
     ota_state_progress(&s_ctx, declared);
     ota_state_finalized(&s_ctx, now_ms());
+    ctx_unlock();
 
     diag_record(true, OTA_ERR_NONE, img.desc.version, FW_VERSION);
 
@@ -522,7 +579,11 @@ esp_err_t fw_ota_receive(const fw_ota_source_t *source) {
 }
 
 esp_err_t fw_ota_reboot(void) {
-    if (!ota_state_reboot(&s_ctx)) {
+    ctx_lock();
+    const bool can_reboot = ota_state_reboot(&s_ctx);
+    ctx_unlock();
+
+    if (!can_reboot) {
         ESP_LOGW(TAG, "Refusing to reboot: no finalized update");
         return ESP_ERR_INVALID_STATE;
     }

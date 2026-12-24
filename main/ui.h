@@ -156,6 +156,40 @@ void ui_power_debug(ui_power_debug_t *out);
 // each power state, as exposure estimates. `out` may not be NULL.
 void ui_care_debug(oled_care_stats_t *out);
 
+// The UI-owned half of the diagnostics, as one small struct.
+//
+// The panel power state, the AMOLED care policy and the statics behind them
+// belong to the LVGL task, so no other task may read them directly. The LVGL
+// task collects them here (cheap: it reads its own variables) and the platform
+// publishes the copy; the web panel and the support bundle then read the
+// published copy instead of reaching into the UI from another task.
+//
+// The tag is named so diag.h can forward-declare it and keep the LVGL-facing
+// header out of the web server and the host tests.
+typedef struct ui_debug_snapshot {
+    ui_power_debug_t power;
+    oled_care_stats_t care;
+
+    // Configured values, which ui_power_debug_t does not carry: it reports the
+    // EFFECTIVE timeout (the battery profile can shorten it), while the
+    // diagnostics report the setting itself.
+    //
+    // The timeout is the value the panel is RUNNING with -- the copy ui_init()
+    // was given -- because the screen timeout is not one of the settings the
+    // requests apply live (brightness and the care policy are). Read it here,
+    // from the UI's own copy, instead of taking the settings mutex from the
+    // diagnostics path: within the save-then-reboot window the diagnostics and
+    // /api/state's settings object can therefore disagree about a timeout that
+    // has been saved but is not in effect yet. The alternative was a collector
+    // that can wait about a second on an NVS commit.
+    uint16_t care_interval_s;      // pixel-shift interval
+    uint16_t configured_timeout_s; // screen timeout (0 = never)
+} ui_debug_snapshot_t;
+
+// Fill `out` from the state the LVGL task owns. No locking: it reads the
+// statics directly, which is only safe on the LVGL task. `out` may be NULL.
+void ui_debug_collect(ui_debug_snapshot_t *out);
+
 // Live AMOLED care configuration. The web panel asks for this after saving so
 // the running policy picks the values up without a reboot. Values are clamped
 // by the policy module.

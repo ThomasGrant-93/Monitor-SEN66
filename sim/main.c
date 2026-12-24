@@ -68,7 +68,14 @@ enum {
     // The microphone is absent and the SEN66 is not. The mirror of the
     // nosensor fixture, which is what makes "one source never takes the other
     // down with it" observable in both directions.
-    SC_NOMIC
+    SC_NOMIC,
+
+    // One channel of a working sensor missing. The SEN66 reports every metric,
+    // but the Overview's classification must not depend on CO2 specifically:
+    // with CO2 gone and the particles or the VOC index still there, the ring
+    // has to keep classifying (and show -- only as the CO2 number).
+    SC_NOCO2PM,    // CO2 absent, PM2.5 elevated -> the level follows PM2.5
+    SC_NOCO2VOC    // CO2 absent, VOC index elevated -> "ventilate" follows VOC
 };
 
 // The SEN66 is absent in one fixture; the microphone is a separate subsystem
@@ -125,6 +132,8 @@ static const struct {
     {"histgapco2", SC_HISTGAPCO2},
     {"histgappm", SC_HISTGAPPM},
     {"nomic", SC_NOMIC},
+    {"noco2pm", SC_NOCO2PM},
+    {"noco2voc", SC_NOCO2VOC},
 };
 
 #define SCENARIO_COUNT (sizeof(SCENARIOS) / sizeof(SCENARIOS[0]))
@@ -388,7 +397,8 @@ static void print_usage(const char *program) {
         "  --warp N               Virtual time speed (default: 1)\n"
         "  --scenario NAME        good, normal, bad, nosensor, nonet,\n"
         "                         stale, nohist, histpart, histempty,\n"
-        "                         histgapco2, histgappm or nomic\n"
+        "                         histgapco2, histgappm, nomic, noco2pm\n"
+        "                         or noco2voc\n"
         "  --offset SEC           Shift the virtual clock and simulation phase\n"
         "  --idle-log             Log screen power transitions and refresh activity\n"
         "  --idle-after SEC       Force the inactivity timeout even with --shots\n"
@@ -879,7 +889,9 @@ static void synth(
         // A single failing channel: CO2 alone, or the particulate matter
         // alone. The point is that one series being empty must not empty the
         // other, and that a partly filled window is not "no data".
-        if (scenario == SC_HISTGAPCO2 && metric == AIR_CO2) {
+        if ((scenario == SC_HISTGAPCO2 || scenario == SC_NOCO2PM ||
+             scenario == SC_NOCO2VOC) &&
+            metric == AIR_CO2) {
             sample->v[m] = NAN;
         }
 
@@ -888,6 +900,30 @@ static void synth(
              metric == AIR_PM4 || metric == AIR_PM10)) {
             sample->v[m] = NAN;
         }
+    }
+
+    // The two "one channel missing" fixtures pin every classified metric, so
+    // the level the Overview shows is the one being tested and not a
+    // coincidence of the cooking spike's phase.
+    //
+    // PM2.5 at 30 ug/m3 is POOR; the VOC index at 320 is MODERATE, which is
+    // also above the threshold that turns the advice line into "ventilate".
+    // The other classified metrics are held clean so the driver cannot be
+    // something else.
+    if (scenario == SC_NOCO2PM) {
+        sample->v[AIR_PM1] = 3.0f;
+        sample->v[AIR_PM25] = 30.0f;   // POOR: the worst of the sample
+        sample->v[AIR_PM4] = 34.0f;
+        sample->v[AIR_PM10] = 39.0f;
+        sample->v[AIR_VOC] = 100.0f;   // GOOD
+        sample->v[AIR_NOX] = 5.0f;     // GOOD
+    } else if (scenario == SC_NOCO2VOC) {
+        sample->v[AIR_PM1] = 3.0f;
+        sample->v[AIR_PM25] = 4.0f;    // GOOD
+        sample->v[AIR_PM4] = 4.5f;
+        sample->v[AIR_PM10] = 5.2f;    // GOOD
+        sample->v[AIR_VOC] = 320.0f;   // MODERATE: the worst of the sample
+        sample->v[AIR_NOX] = 5.0f;     // GOOD
     }
 
     // The overall classification follows the SEN66, so it is unknown whenever

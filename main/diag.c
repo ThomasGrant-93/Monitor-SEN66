@@ -26,7 +26,6 @@
 #include "pmu_axp2101.h"
 #include "rtc_pcf85063.h"
 #include "sen66.h"
-#include "settings.h"
 #include "sound.h"
 #include "ui.h"
 
@@ -236,9 +235,11 @@ static void collect_mic(diag_subsys_t *sub) {
     }
 
     sub->avail = DIAG_AVAIL_OK;
-    // mic_status() is a short human sentence already maintained by the driver
-    // ("running", "no live measurements (N reads, M errors)").
-    copy_text(sub->detail, sizeof(sub->detail), mic_status());
+    // A short human sentence already maintained by the driver ("running",
+    // "no live measurements (N reads, M errors)"). It is formatted into this
+    // struct's own buffer, not read from a shared static, so the copy is
+    // bounded and cannot be torn by a concurrent reader.
+    mic_status_text(sub->detail, sizeof(sub->detail));
 }
 
 static void collect_display(diag_subsys_t *sub) {
@@ -277,7 +278,11 @@ static void collect_ota_subsys(diag_subsys_t *sub) {
               diag.update_count == 0U ? "no update yet" : "last update accepted");
 }
 
-void diag_collect(diag_snapshot_t *out) {
+// The platform half of the snapshot: everything except the UI-owned power and
+// care fields and the event count. This is the part that reads the subsystems,
+// the PMU and the firmware partitions, so it is the blocking one and only
+// diag_system_refresh() calls it, from the sensor task.
+static void diag_system_collect(diag_snapshot_t *out) {
     if (out == NULL) {
         return;
     }
@@ -357,13 +362,6 @@ void diag_collect(diag_snapshot_t *out) {
     fw_boot_info(&boot);
 
     out->uptime_ms = (uint32_t) (esp_timer_get_time() / 1000);
-
-    ui_power_debug_t power;
-    ui_power_debug(&power);
-    out->power_state = power.state;
-    out->configured_brightness = power.brightness;
-    out->on_battery = power.on_battery;
-    out->panel_sleep_issued = power.panel_sleep_issued;
 
     out->reset_reason = (uint8_t) esp_reset_reason();
     copy_text(out->reset_reason_text, sizeof(out->reset_reason_text),
@@ -484,34 +482,96 @@ void diag_collect(diag_snapshot_t *out) {
 
     out->update_auth = fw_auth_required();
 
-    /* ------------------------------------------- display and care */
+    /* The display and AMOLED care fields, the UI-owned power fields and the
+     * event count are NOT collected here: the UI half is published by the LVGL
+     * task and the events are read by diag_collect(). Leaving them zeroed is
+     * what lets diag_collect() tell "the platform did not report this" from a
+     * real value. */
+}
 
-    oled_care_stats_t care;
-    ui_care_debug(&care);
+/* ------------------------------------------------------------ caching ---
+ *
+ * The platform half is expensive and is collected on the sensor task; readers
+ * (the LVGL timer, the HTTP server) only ever copy the cache. The two are
+ * separate structs so a reader can never see a torn snapshot: the write side
+ * builds the whole thing in a staging struct first and then swaps it in under a
+ * short critical section.
+ */
 
-    out->care_enabled = power.care_enabled;
-    out->care_dim_percent = power.dim_percent;
-    out->care_x = care.offset.x;
-    out->care_y = care.offset.y;
-    out->care_shifts = care.shifts;
-    out->care_sleeps = care.sleep_transitions;
-    out->care_wakes = care.wake_transitions;
-    out->care_active_s = care.active_s;
-    out->care_dimmed_s = care.dimmed_s;
-    out->care_sleep_s = care.sleep_s;
-    out->care_brightness = care.brightness;
+static diag_snapshot_t s_sys_cache;
+static portMUX_TYPE s_sys_mux = portMUX_INITIALIZER_UNLOCKED;
 
-    out->have_screen_timeout = true;
-    out->screen_timeout_s = power.timeout_s;
+// Written only by the sensor task (the single caller of diag_system_refresh()),
+// so it needs no lock of its own; the copy into the cache is what is guarded.
+static diag_snapshot_t s_sys_staging;
 
-    settings_t cfg;
-    if (settings_snapshot(&cfg) == ESP_OK) {
-        out->care_interval_s = cfg.pixel_shift_interval_s;
-        out->configured_brightness = cfg.brightness;
-        out->screen_timeout_s = cfg.screen_timeout_s;
+void diag_system_refresh(void) {
+    diag_system_collect(&s_sys_staging);
+
+    portENTER_CRITICAL(&s_sys_mux);
+    s_sys_cache = s_sys_staging;
+    portEXIT_CRITICAL(&s_sys_mux);
+}
+
+static ui_debug_snapshot_t s_ui_cache;
+static bool s_ui_cache_have;
+static portMUX_TYPE s_ui_mux = portMUX_INITIALIZER_UNLOCKED;
+
+void diag_publish_ui_debug(const struct ui_debug_snapshot *ui) {
+    portENTER_CRITICAL(&s_ui_mux);
+    if (ui != NULL) {
+        s_ui_cache = *ui;
+        s_ui_cache_have = true;
+    } else {
+        s_ui_cache_have = false;
+    }
+    portEXIT_CRITICAL(&s_ui_mux);
+}
+
+void diag_collect(diag_snapshot_t *out) {
+    if (out == NULL) {
+        return;
     }
 
-    /* ---------------------------------------------------------- events */
+    // Bound the whole operation to two struct copies and a counter read: no
+    // accessor, no I2C, no NVS, no allocation, and no lock held while the
+    // caller formats or renders.
+    portENTER_CRITICAL(&s_sys_mux);
+    *out = s_sys_cache;
+    portEXIT_CRITICAL(&s_sys_mux);
+
+    ui_debug_snapshot_t ui;
+    bool have_ui = false;
+
+    portENTER_CRITICAL(&s_ui_mux);
+    if (s_ui_cache_have) {
+        ui = s_ui_cache;
+        have_ui = true;
+    }
+    portEXIT_CRITICAL(&s_ui_mux);
+
+    if (have_ui) {
+        out->power_state = ui.power.state;
+        out->configured_brightness = ui.power.brightness;
+        out->on_battery = ui.power.on_battery;
+        out->panel_sleep_issued = ui.power.panel_sleep_issued;
+
+        out->care_enabled = ui.power.care_enabled;
+        out->care_dim_percent = ui.power.dim_percent;
+        out->care_x = ui.care.offset.x;
+        out->care_y = ui.care.offset.y;
+        out->care_shifts = ui.care.shifts;
+        out->care_sleeps = ui.care.sleep_transitions;
+        out->care_wakes = ui.care.wake_transitions;
+        out->care_active_s = ui.care.active_s;
+        out->care_dimmed_s = ui.care.dimmed_s;
+        out->care_sleep_s = ui.care.sleep_s;
+        out->care_brightness = ui.care.brightness;
+
+        out->care_interval_s = ui.care_interval_s;
+        out->have_screen_timeout = true;
+        out->screen_timeout_s = ui.configured_timeout_s;
+    }
 
     out->have_events = true;
     out->event_count = diag_event_count();

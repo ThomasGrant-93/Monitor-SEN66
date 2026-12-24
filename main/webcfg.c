@@ -1,5 +1,6 @@
 #include "webcfg.h"
 #include "boot_policy.h"
+#include "cfg_compat.h"
 #include "diag.h"
 #include "display.h"
 #include "fw_auth.h"
@@ -329,6 +330,7 @@ static const char k_page[] =
         " const d=Object.fromEntries(new FormData(ev.target));\n"
         " let m=0;for(let i=0;i<6;i++)if(document.getElementById('pg'+i).checked)m|=1<<i;\n"
         " d.pages_mask=m||1;\n"
+        " d.pages_mask_layout='runtime';\n"
         " const r=await POST('/api/settings',JSON.stringify(d));\n"
         " document.getElementById('msg').textContent=r.ok?'Saved. Rebooting...':'Failed to save settings'};\n"
         "async function post(u){const r=await POST(u);\n"
@@ -527,7 +529,9 @@ static esp_err_t h_state(httpd_req_t *req) {
 
     {
         const float lvl = mic_level_dbfs(), pk = mic_peak_dbfs();
-        n += snprintf(json + n, sizeof(json) - n, ",\"mic\":\"%s\"", mic_status());
+        char mic_text[64];
+        mic_status_text(mic_text, sizeof(mic_text));
+        n += snprintf(json + n, sizeof(json) - n, ",\"mic\":\"%s\"", mic_text);
         if (!isnan(lvl)) {
             n += snprintf(json + n, sizeof(json) - n,
                           ",\"noise_dbfs\":%.1f,\"noise_peak_dbfs\":%.1f", lvl, pk);
@@ -678,7 +682,23 @@ static esp_err_t h_settings_post(httpd_req_t *req) {
     if (get_num(root, "screen_timeout_s", &d)) cfg.screen_timeout_s = (uint16_t) (d < 0 ? 0 : (d > 65535 ? 65535 : d));
     if (get_num(root, "page_dwell_s", &d)) cfg.page_dwell_s = (uint16_t) (d < 0 ? 0 : d);
     if (get_num(root, "chart_span_min", &d)) cfg.chart_span_min = (uint16_t) (d < 5 ? 5 : (d > 1440 ? 1440 : d));
-    if (get_num(root, "pages_mask", &d)) cfg.pages_mask = (uint8_t) (d < 1 ? 1 : (d > 63 ? 63 : d));
+    if (get_num(root, "pages_mask", &d)) {
+        // The same byte is a different set of pages in each layout, so the
+        // request has to say which one it is. The panel form sends "runtime"; a
+        // restore file written by this firmware carries the field as well. A
+        // file written before the six-page redesign has no such field -- those
+        // hold LEGACY values, and reading one as runtime would silently open the
+        // wrong pages. Absent or unknown therefore means legacy, through the one
+        // named entry point so no other path has to guess.
+        cfg_mask_layout_t mask_layout = CFG_MASK_LEGACY;
+        const cJSON *lk = cJSON_GetObjectItemCaseSensitive(root, "pages_mask_layout");
+        if (cJSON_IsString(lk) && lk->valuestring != NULL) {
+            mask_layout = cfg_mask_layout_parse(lk->valuestring);
+        }
+
+        const double clamped = d < 0 ? 0 : (d > 255 ? 255 : d);
+        cfg.pages_mask = cfg_page_mask_normalize((uint8_t) clamped, mask_layout);
+    }
     if (get_num(root, "temp_offset", &d)) cfg.temp_offset_dc = (int16_t) lrint(d * 10.0);
     if (get_num(root, "altitude_m", &d)) cfg.altitude_m = (uint16_t) (d < 0 ? 0 : (d > 3000 ? 3000 : d));
     if (get_num(root, "co2_asc", &d)) cfg.co2_asc = (d != 0);
@@ -771,7 +791,11 @@ static esp_err_t h_backup(httpd_req_t *req) {
                      "\"mqtt_prefix\":\"%s\",\"device_name\":\"%s\",\"lang\":\"%s\","
                      "\"tz\":\"%s\",\"ntp\":\"%s\",\"brightness\":%u,"
                      "\"screen_timeout_s\":%u,\"chart_span_min\":%u,"
-                     "\"pages_mask\":%u,\"temp_offset\":%.1f,\"altitude_m\":%u,"
+                     // The mask only means something next to the layout it was
+                     // written in, so the file names it. An older backup has no
+                     // such field and the restorer reads those as legacy.
+                     "\"pages_mask\":%u,\"pages_mask_layout\":\"%s\","
+                     "\"temp_offset\":%.1f,\"altitude_m\":%u,"
                      "\"co2_asc\":%d,\"alarm_enabled\":%d,\"alarm_co2_ppm\":%u,"
                      "\"alarm_clear_ppm\":%u,\"alarm_volume\":%u,"
                      "\"dim_brightness_percent\":%u,\"oled_care_enabled\":%d,"
@@ -779,6 +803,7 @@ static esp_err_t h_backup(httpd_req_t *req) {
                      c->wifi_ssid, c->mqtt_uri, c->mqtt_user, c->mqtt_prefix, c->device_name,
                      c->lang, c->tz, c->ntp, c->brightness,
                      c->screen_timeout_s, c->chart_span_min, c->pages_mask,
+                     cfg_mask_layout_key(CFG_MASK_RUNTIME),
                      c->temp_offset_dc / 10.0, c->altitude_m, c->co2_asc,
                      c->alarm_enabled, c->alarm_co2_ppm, c->alarm_clear_ppm, c->alarm_volume,
                      c->dim_brightness_percent, c->oled_care_enabled ? 1 : 0,

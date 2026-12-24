@@ -659,24 +659,22 @@ static float level_fraction(air_level_t level) {
     }
 }
 
-// Write the scale's number, word, pointer colour and pointer position. The
-// position is passed in because the overview's pointer reads the whole sample
-// while the number inside it is CO2.
-static void scale_set(
+// Shared tail of the two scale writers: paint the number, its caption, the
+// state word and the pointer. The colour and the word arrive already resolved,
+// because the measurement rings resolve them from their own value while the
+// Overview ring resolves them from the whole sample's classification.
+static void scale_paint(
     scale_t *s,
     air_metric_t metric,
     float value,
-    air_level_t level,
     bool stale,
+    uint32_t rgb,
+    const char *word,
+    bool show_needle,
     float fraction) {
     if (s == NULL || s->arc == NULL) {
         return;
     }
-
-    uint32_t rgb;
-    const char *word;
-
-    state_style(value, level, stale, &rgb, &word);
 
     char buf[16];
 
@@ -691,10 +689,10 @@ static void scale_set(
     // The pointer is part of "this is a current measurement": the ring keeps
     // the last known number, dimmed, but nothing points at it once the reading
     // is not current, or not there at all.
-    if (!isfinite(value) || stale) {
-        needle_set(s, NAN);
-    } else {
+    if (show_needle) {
         needle_set(s, fraction);
+    } else {
+        needle_set(s, NAN);
     }
 
     char cap[40];
@@ -721,6 +719,58 @@ static void scale_set(
             lv_obj_set_style_line_color(s->needle, want, 0);
         }
     }
+}
+
+// A measurement ring: number, word and colour all come from its own metric.
+static void scale_set(
+    scale_t *s,
+    air_metric_t metric,
+    float value,
+    air_level_t level,
+    bool stale,
+    float fraction) {
+    uint32_t rgb;
+    const char *word;
+
+    state_style(value, level, stale, &rgb, &word);
+
+    scale_paint(s, metric, value, stale, rgb, word,
+                isfinite(value) && !stale, fraction);
+}
+
+// The Overview ring. Its number is CO2, but the word and the pointer describe
+// the WHOLE sample: the classification comes from air_overall(), which ignores
+// the metrics that have no level.
+//
+// Keying the word off the CO2 value -- which is what this page used to do --
+// turned a perfectly valid PM2.5 / VOC / NOx classification into "not
+// available" whenever the CO2 channel alone was missing. Only the number and
+// its colour follow CO2 here, so a missing CO2 reads "--" while the
+// classification it sits inside still reads the real level.
+static void scale_set_overall(
+    scale_t *s,
+    float co2,
+    air_level_t overall,
+    bool stale,
+    float fraction) {
+    uint32_t rgb;
+    const char *word;
+
+    if (stale) {
+        rgb = C_IDLE;
+        word = T(STR_ST_STALE);
+    } else if (overall == AIR_LVL_UNKNOWN) {
+        // UNKNOWN only when NOT ONE metric of the sample has a level, which is
+        // what "nothing to classify" means; a missing CO2 alone is not that.
+        rgb = C_IDLE;
+        word = T(STR_ST_NA);
+    } else {
+        rgb = level_rgb(overall);
+        word = i18n_level(overall);
+    }
+
+    scale_paint(s, AIR_CO2, co2, stale, rgb, word,
+                !stale && overall != AIR_LVL_UNKNOWN, fraction);
 }
 
 // -----------------------------------------------------------------------------
@@ -934,27 +984,40 @@ static void hist_state_set(int index, int valid, float live, bool stale) {
         return;
     }
 
+    // The decision is pure (history.c), so the five states are exercised by the
+    // host tests without LVGL. This function only paints the result.
+    const air_window_state_t state =
+            air_history_window_state(valid, CHART_POINTS, isfinite(live), stale);
+
     str_id_t id = STR_COUNT;
     uint32_t rgb = C_IDLE;
 
-    if (!isfinite(live) && valid == 0) {
-        // Not one slot in the window and nothing current either: the source
-        // is not reporting at all, which is not the same as "there is history
-        // and it is empty".
+    switch (state) {
+    case AIR_WIN_UNAVAILABLE:
+        // Not one slot in the window and nothing current either: the source is
+        // not reporting at all, which is not the same as "there is history and
+        // it is empty".
         id = STR_ST_NA;
-    } else if (stale) {
-        // The reading is no longer current. This is about the reading, not the
-        // window: the stored samples are what they are, and the line still
-        // shows them.
+        break;
+
+    case AIR_WIN_STALE:
         id = STR_ST_STALE;
         rgb = C_WARN;
-    } else if (valid == 0) {
+        break;
+
+    case AIR_WIN_GAP:
         id = STR_HIST_GAP;
-    } else if (valid < CHART_POINTS) {
+        break;
+
+    case AIR_WIN_PARTIAL:
         id = STR_HIST_PARTIAL;
-    } else {
+        break;
+
+    case AIR_WIN_COMPLETE:
+    default:
         // Complete and current: there is nothing to say, and the word is
         // removed rather than left over from the previous state.
+        break;
     }
 
     if (id == STR_COUNT) {
@@ -1939,14 +2002,17 @@ void ui_update(const air_sample_t *sample) {
                 // describe the whole sample; CO2 is the number because it is
                 // the metric the classification follows most often, and the
                 // pointer reads the whole sample's level.
-                scale_set(&s_ov_ring, AIR_CO2, co2, overall, stale,
-                          level_fraction(overall));
+                scale_set_overall(&s_ov_ring, co2, overall, stale,
+                                  level_fraction(overall));
 
-                if (stale || !isfinite(co2)) {
+                if (stale) {
                     // A reading from minutes ago must not be turned into
                     // advice, and the ring already says it is not current.
                     label_set_text(s_ov_sub, "");
                 } else if (overall == AIR_LVL_UNKNOWN) {
+                    // air_overall() only reports UNKNOWN when NO metric of the
+                    // whole sample has a level, so this is the genuinely empty
+                    // case, not a missing CO2.
                     label_set_text(s_ov_sub, T(STR_WAITING));
                     label_set_color(s_ov_sub, C_IDLE);
                 } else if (overall == AIR_LVL_GOOD) {
@@ -2677,6 +2743,18 @@ void ui_power_debug(ui_power_debug_t *out) {
     out->on_battery = s_on_battery;
     out->panel_sleep_issued = s_sleep_sent;
     out->idle_s = s_idle_s;
+}
+
+void ui_debug_collect(ui_debug_snapshot_t *out) {
+    if (out == NULL) {
+        return;
+    }
+
+    ui_power_debug(&out->power);
+    ui_care_debug(&out->care);
+
+    out->care_interval_s = s_care_interval_s;
+    out->configured_timeout_s = s_cfg.screen_timeout_s;
 }
 
 void ui_set_ip(const char *ip) {

@@ -136,3 +136,46 @@ bool air_history_range(
     float *out_min,
     float *out_max
 );
+
+// -----------------------------------------------------------------------------
+// Window state
+// -----------------------------------------------------------------------------
+
+// What the History page's state word should say about one series.
+//
+//   COMPLETE     every point the chart draws has a value and the reading is
+//                current: nothing to warn about.
+//   PARTIAL      some points have a value but not all -- a device that has just
+//                started, or a gap inside the window. This is NOT "no data":
+//                the series has real readings and the line draws them.
+//   GAP          a current reading but not one valid point in the window.
+//   STALE        the reading is not current; the stored samples are what they
+//                are and the line still draws them.
+//   UNAVAILABLE  nothing current and nothing in the window: the source is not
+//                reporting at all, which is not the same as an empty window.
+typedef enum {
+    AIR_WIN_COMPLETE = 0,
+    AIR_WIN_PARTIAL,
+    AIR_WIN_GAP,
+    AIR_WIN_STALE,
+    AIR_WIN_UNAVAILABLE
+} air_window_state_t;
+
+// Classify one series from `valid` (points that carry a measurement, 0..points),
+// `points` (how many the chart draws) and whether the current reading is
+// present (`live`) and current (not `stale`). Pure and total: any input maps to
+// one state, and a series with at least one valid point is never UNAVAILABLE or
+// GAP -- a valid series is never labelled "no data".
+//
+// The word describes the WINDOW, which is what it sits next to; "this metric
+// has no reading this instant" is the readout's business (it prints --). So a
+// full window is COMPLETE even when the current reading for that metric is
+// missing, and a window with a hole is PARTIAL for the same reason.
+//
+// `valid == points` is a COMPLETE window: with the series read at the chart's
+// own resolution, every point the line draws has a value. It is the right test
+// for the state word because it is exactly "the line has no break", which is
+// what the word sits next to; it is not a claim about slots the chart does not
+// draw when the span is longer than the point count.
+air_window_state_t air_history_window_state(int valid, int points, bool live,
+                                            bool stale);
