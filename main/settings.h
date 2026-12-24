@@ -45,6 +45,20 @@ typedef struct {
     char lang[4];
 
     int16_t noise_offset_db;
+
+    /*
+     * AMOLED care ("Balanced" profile).
+     *
+     * These fields were appended after noise_offset_db, so the NVS blob keeps
+     * loading into older installations: the loader starts from the defaults
+     * and only requires the blob to cover up to pages_mask. `night_brightness`
+     * stays where it is (removing it would move every offset after it) and is
+     * read only once, to derive dim_brightness_percent from the old absolute
+     * dim level.
+     */
+    bool oled_care_enabled;
+    uint16_t pixel_shift_interval_s;
+    uint8_t dim_brightness_percent;
 } settings_t;
 
 

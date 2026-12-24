@@ -1,5 +1,6 @@
 #include "display.h"
 #include "board.h"
+#include "ui.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -136,6 +137,14 @@ static void touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data) {
         data->point.x = points[0].x;
         data->point.y = points[0].y;
         data->state = LV_INDEV_STATE_PRESSED;
+
+        /*
+         * A pressed sample is user activity, whatever it is over: the idle
+         * timeouts must not depend on the press landing on a clickable object
+         * that bubbles LV_EVENT_PRESSED. Cheap and safe to call from here: it
+         * only records a timestamp.
+         */
+        ui_note_user_activity();
     } else {
         data->state = LV_INDEV_STATE_RELEASED;
     }

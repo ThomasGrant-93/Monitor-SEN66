@@ -11,19 +11,35 @@
 
 #include "air.h"
 #include "history.h"
+#include "oled_care.h"
 
 #define UI_PAGE_COUNT 6
+
+// Panel power state: ACTIVE shows it in full, DIMMED shows the idle summary at
+// the night brightness and SLEEP stops drawing and puts the controller to
+// sleep.
+typedef enum {
+    UI_PWR_ACTIVE = 0,
+    UI_PWR_DIMMED,
+    UI_PWR_SLEEP
+} ui_pwr_t;
 
 typedef struct {
     uint16_t page_dwell_s; // UNUSED: automatic rotation was removed,
     // pages are swiped. The field stays in
     // settings_t because removing it would break
     // NVS blob compatibility.
-    uint8_t pages_mask; // bit i = pagina i visible
-    uint16_t chart_span_min; // ventana de las graficas
-    uint8_t brightness; // 1..255
-    uint8_t night_brightness;
+    uint8_t pages_mask; // bit i = page i visible
+    uint16_t chart_span_min; // history chart window in minutes
+    uint8_t brightness; // 1..255, the maximum for normal operation
     uint16_t screen_timeout_s; // 0 = never dim
+
+    // AMOLED care ("Balanced" profile). The DIMMED level is a percentage of
+    // `brightness`, not an absolute value, so the whole scale follows the
+    // user's brightness setting.
+    uint8_t dim_brightness_percent; // 1..100
+    bool care_enabled; // master switch for pixel shifting and dim policy
+    uint16_t care_shift_interval_s; // seconds between pixel shifts
 } ui_config_t;
 
 // `hist` must stay alive for as long as the UI exists (it is read on redraw).
@@ -56,12 +72,82 @@ void ui_set_ip(const char *ip);
 // With `screen_timeout_s == 0` and external power the panel is never touched.
 void ui_tick_1s(void);
 
-// Force normal brightness and reset the timers (called by the touch driver
-// itself, but also useful when waking up by another route).
-// On battery the screen turns off completely (on AMOLED, off is off) and much
-// earlier than configured. When plugged in, whatever the user says wins.
-// Wakes up from DIMMED and from SLEEP.
+// Tell the power manager that a person did something. This is the ONLY clock
+// the idle timeouts use, so it must not be called for anything the refresh
+// path does: sensor samples, chart and status refreshes, MQTT, the RTC, or
+// redraws. The touch driver calls it on every pressed sample; ui.c itself
+// calls it on navigation, on a brightness request and when USB is plugged in.
+void ui_note_user_activity(void);
+
+// Force normal brightness and reset the timers. Wakes up from DIMMED and from
+// SLEEP. On battery the screen does not dim: it goes off (on AMOLED, off is
+// off), and much earlier than configured. When plugged in, what the user
+// configured wins.
 void ui_set_on_battery(bool on_battery);
+
+// User-visible brightness: stores the level and shows the screen. This is the
+// route the web panel has to use, because the power state machine owns the
+// panel. Writing the brightness behind its back wakes the panel while the UI
+// still believes it is asleep, and nothing ever sends the sleep command again.
+//
+// LVGL TASK ONLY (ui_tick_1s and anything else running under the port lock).
+// From the HTTP server or any other task, use ui_request_brightness().
+void ui_set_brightness(uint8_t level);
+
+// Ask for a brightness change from any task. The value is applied by the next
+// UI tick, in the LVGL task, so the caller must not be holding the port lock
+// and LVGL is never touched from another task. Last value wins, which is what
+// a slider being dragged wants. Zero means "Display OFF" and is ignored.
+void ui_request_brightness(uint8_t level);
+
+// Why the last transition happened, and what woke the screen up.
+typedef enum {
+    UI_REASON_NONE = 0,      // no transition yet
+    UI_REASON_TIMEOUT,       // screen_timeout_s elapsed: ACTIVE -> DIMMED
+    UI_REASON_DIM_TIMEOUT,   // UI_SLEEP_AFTER_DIM_S more: DIMMED -> SLEEP
+    UI_REASON_BATTERY        // on battery: ACTIVE -> SLEEP, no dimming step
+} ui_power_reason_t;
+
+typedef enum {
+    UI_WAKE_NONE = 0,
+    UI_WAKE_TOUCH,      // a pressed touch sample
+    UI_WAKE_USB,        // external power connected
+    UI_WAKE_BRIGHTNESS, // the web panel changed the brightness
+    UI_WAKE_EXPLICIT    // ui_wake() or a page change
+} ui_wake_source_t;
+
+// Diagnostics for the platform side: ui.c cannot log, because it includes
+// nothing from ESP-IDF. Nothing here ever floods a log on its own.
+typedef struct {
+    uint8_t state;            // 0 ACTIVE, 1 DIMMED, 2 SLEEP
+    uint8_t reason;           // ui_power_reason_t of the last transition
+    uint8_t wake;             // ui_wake_source_t of the last wake
+    uint16_t timeout_s;       // effective timeout for the current source
+    uint8_t brightness;       // configured brightness
+    uint8_t dim_percent;      // configured DIMMED percentage of brightness
+    bool care_enabled;
+    bool on_battery;
+    bool panel_sleep_issued;  // the panel sleep command was sent
+    uint32_t idle_s;          // seconds since the last user activity
+} ui_power_debug_t;
+
+void ui_power_debug(ui_power_debug_t *out);
+
+// AMOLED care diagnostics: pixel offsets, shift count and the time spent in
+// each power state, as exposure estimates. `out` may not be NULL.
+void ui_care_debug(oled_care_stats_t *out);
+
+// Live AMOLED care configuration. The web panel asks for this after saving so
+// the running policy picks the values up without a reboot. Values are clamped
+// by the policy module.
+//
+// LVGL TASK ONLY; other tasks use ui_request_care_config().
+void ui_set_care_config(bool enabled, uint16_t shift_interval_s,
+                        uint8_t dim_percent);
+
+// Same as ui_set_care_config() for any task: applied by the next UI tick.
+void ui_request_care_config(bool enabled, uint16_t shift_interval_s,
+                            uint8_t dim_percent);
 
 // Diagnostics: accumulated idle seconds, whether it is dimmed, whether the
 // idle view is showing and whether the panel is asleep. Any pointer may be
@@ -74,4 +160,5 @@ void ui_idle_debug(uint32_t *idle_s, bool *dimmed, bool *idle_shown,
 // their own.
 void ui_goto_page(int page);
 
+// Explicit wake: counts as user activity and goes back to full brightness.
 void ui_wake(void);

@@ -50,6 +50,7 @@ static void (*s_set_brightness)(uint8_t);
 
 static void (*s_set_sleep)(bool);
 
+static lv_obj_t *s_root;
 static lv_obj_t *s_tv;
 static lv_obj_t *s_status_time;
 static lv_obj_t *s_status_msg;
@@ -122,16 +123,30 @@ static uint32_t s_idle_s;
 static bool s_on_battery;
 static bool s_inv_off;
 
-// Panel power state. A single state machine instead of several flags: ACTIVE
-// shows it in full, DIMMED shows it at the night brightness and SLEEP stops
-// drawing and puts the controller to sleep.
-typedef enum {
-    UI_PWR_ACTIVE = 0,
-    UI_PWR_DIMMED,
-    UI_PWR_SLEEP
-} ui_pwr_t;
-
+// Panel power state (ui_pwr_t, declared in ui.h). A single state machine
+// instead of several flags.
 static ui_pwr_t s_pwr;
+
+// Last moment a person did something (a touch, a page change, a brightness
+// request, USB plugged in). Deliberately NOT LVGL's inactivity counter: that
+// one is a shared global which any pressed pointer sample refreshes, and it is
+// reset by ui_wake() itself, so a stuck touch panel or a misbehaving caller
+// would silently keep the screen awake forever. Nothing in the refresh path
+// writes this: not the samples, not the charts, not the status line.
+static uint32_t s_user_ms;
+
+// Last transition and last wake, for the platform log.
+static ui_power_reason_t s_reason;
+static ui_wake_source_t s_wake;
+static bool s_sleep_sent;
+
+// AMOLED care: the pixel-shift and brightness policy, plus the copy of its
+// configuration that ui.c owns. The module is pure logic; everything it
+// decides is applied here.
+static oled_care_t s_care;
+static bool s_care_enabled;
+static uint16_t s_care_interval_s;
+static uint8_t s_care_dim_percent;
 
 #define UI_BATTERY_TIMEOUT_S 30
 
@@ -139,9 +154,16 @@ static ui_pwr_t s_pwr;
 // On battery DIMMED is skipped: it goes straight to sleep.
 #define UI_SLEEP_AFTER_DIM_S 30
 
-// Activity window: LVGL refreshes its inactivity counter on every touch, even
-// with invalidation disabled, so "a touch just happened" is the wake signal.
+// How fresh a touch has to be to count as "the user is here" when the state is
+// read between press events. It is a safety net, not the main wake path: the
+// touch driver and the PRESSED handler wake the panel as soon as they run.
 #define UI_ACTIVITY_WINDOW_MS 1500U
+
+// Both are defined with the rest of the state machine, further down; the page
+// building code above them needs them first.
+static void note_user_activity(void);
+static void wake_with(ui_wake_source_t source);
+static void apply_care_config(void);
 
 // -----------------------------------------------------------------------------
 // Helpers
@@ -1368,7 +1390,7 @@ static void on_tile_change(lv_event_t *e) {
 static void on_activity(lv_event_t *e) {
     (void) e;
 
-    ui_wake();
+    wake_with(UI_WAKE_TOUCH);
 }
 
 // -----------------------------------------------------------------------------
@@ -1396,6 +1418,18 @@ void ui_init(
     s_pwr = UI_PWR_ACTIVE;
     s_idle_shown = false;
     s_inv_off = false;
+
+    s_reason = UI_REASON_NONE;
+    s_wake = UI_WAKE_NONE;
+    s_sleep_sent = false;
+
+    s_care_enabled = cfg->care_enabled;
+    s_care_interval_s = cfg->care_shift_interval_s;
+    s_care_dim_percent = cfg->dim_brightness_percent;
+
+    // Idle time starts counting at boot, not at whatever moment LVGL created
+    // the display.
+    note_user_activity();
 
     for (int p = 0; p < UI_PAGE_COUNT; p++) {
         s_page_col[p] = -1;
@@ -1429,7 +1463,32 @@ void ui_init(
         NULL
     );
 
-    s_tv = lv_tileview_create(scr);
+    /*
+     * Single translation boundary for the AMOLED pixel shift. Every visible
+     * widget lives inside this container and nothing is a direct child of the
+     * screen except it, so moving the container moves the whole UI and its
+     * touch hit-testing together. It is created with plain() (all styles
+     * removed) so the default theme's card padding cannot displace the
+     * aligned children, and its background is transparent so the black screen
+     * shows through the strip it vacates.
+     */
+    s_root = plain(scr);
+
+    lv_obj_set_size(
+        s_root,
+        SCR_W,
+        SCR_H
+    );
+
+    lv_obj_set_pos(s_root, 0, 0);
+
+    lv_obj_set_style_bg_opa(
+        s_root,
+        LV_OPA_TRANSP,
+        0
+    );
+
+    s_tv = lv_tileview_create(s_root);
 
     lv_obj_set_size(
         s_tv,
@@ -1534,11 +1593,21 @@ void ui_init(
         s_cols = 1;
     }
 
-    build_idle(scr);
-    build_chrome(scr);
+    build_idle(s_root);
+    build_chrome(s_root);
 
     layout_dots();
     update_dots();
+
+    // AMOLED care policy starts here: (0,0) and the ACTIVE brightness.
+    const oled_care_config_t care_cfg = {
+        .enabled = s_care_enabled,
+        .shift_interval_s = s_care_interval_s,
+        .dim_percent = s_care_dim_percent,
+        .active_brightness = s_cfg.brightness,
+    };
+
+    oled_care_init(&s_care, &care_cfg, lv_tick_get());
 
     if (s_set_brightness != NULL) {
         s_set_brightness(s_cfg.brightness);
@@ -2104,7 +2173,7 @@ void ui_set_on_battery(bool on_battery) {
     // Wake the display when external power is connected.
     // Do not wake it when switching to battery power.
     if (!on_battery) {
-        ui_wake();
+        wake_with(UI_WAKE_USB);
     }
 }
 
@@ -2150,22 +2219,93 @@ void ui_goto_page(int page) {
     );
 
     update_dots();
-    ui_wake();
+    wake_with(UI_WAKE_EXPLICIT);
 }
 
 // -----------------------------------------------------------------------------
 // Screen power state machine (ACTIVE / DIMMED / SLEEP)
 // -----------------------------------------------------------------------------
 
-// Dim the panel to `level` and put the idle summary in front of the pages.
-// Only used when externally powered: on battery the panel is put to sleep
-// directly instead.
-static void enter_dimmed(uint8_t level) {
-    s_pwr = UI_PWR_DIMMED;
+// The one and only writer of the user-activity clock. Called from the touch
+// driver (a pressed sample), from ui_wake() and from a real user action.
+static void note_user_activity(void) {
+    s_user_ms = lv_tick_get();
+}
 
-    if (s_set_brightness != NULL) {
-        s_set_brightness(level);
+void ui_note_user_activity(void) {
+    note_user_activity();
+}
+
+// Effective idle timeout for the power source in use.
+//   External power: exactly what was configured, so 0 means "never".
+//   Battery: the configured value when it is smaller and not zero, and
+//   UI_BATTERY_TIMEOUT_S otherwise. A long timeout cannot keep the cell
+//   draining, and every configured value still dims or sleeps earlier.
+static uint32_t effective_timeout_s(void) {
+    if (!s_on_battery) {
+        return s_cfg.screen_timeout_s;
     }
+
+    if (s_cfg.screen_timeout_s != 0 &&
+        s_cfg.screen_timeout_s < UI_BATTERY_TIMEOUT_S) {
+        return s_cfg.screen_timeout_s;
+    }
+
+    return UI_BATTERY_TIMEOUT_S;
+}
+
+// Push the configuration ui.c owns into the policy module. The shift schedule
+// is only restarted when the interval changed (see oled_care_set_config), so
+// this is safe to call for a brightness change too.
+static void apply_care_config(void) {
+    const oled_care_config_t care_cfg = {
+        .enabled = s_care_enabled,
+        .shift_interval_s = s_care_interval_s,
+        .dim_percent = s_care_dim_percent,
+        .active_brightness = s_cfg.brightness,
+    };
+
+    oled_care_set_config(&s_care, &care_cfg);
+}
+
+static oled_care_state_t care_state_from_pwr(ui_pwr_t state) {
+    switch (state) {
+        case UI_PWR_DIMMED: return OLED_CARE_STATE_DIMMED;
+        case UI_PWR_SLEEP:  return OLED_CARE_STATE_SLEEP;
+        default:            return OLED_CARE_STATE_ACTIVE;
+    }
+}
+
+// Move the content container to the policy's offset. The hit-testing moves
+// with it, so touch keeps working on whatever is under the finger.
+//
+// A shift is not user activity and must not touch the idle clock.
+static void apply_offset(oled_care_offset_t offset) {
+    if (s_root == NULL) {
+        return;
+    }
+
+    lv_obj_set_pos(s_root, offset.x, offset.y);
+
+    /*
+     * The strip the container vacates has to be repainted too. A shift happens
+     * once every few minutes, so invalidating the whole screen is cheaper than
+     * reasoning about which areas moved. While the panel is asleep
+     * invalidation is disabled and this is a no-op on purpose: the coordinates
+     * update and the wake path repaints everything.
+     */
+    lv_obj_invalidate(lv_screen_active());
+}
+
+// Dim the panel to the DIMMED policy level and put the idle summary in front
+// of the pages. Only used when externally powered: on battery the panel is put
+// to sleep directly instead.
+//
+// The brightness itself is not applied here: it comes from the AMOLED care
+// decision in ui_tick_1s(), which only emits it when the effective value
+// actually changed.
+static void enter_dimmed(void) {
+    s_pwr = UI_PWR_DIMMED;
 
     if (s_idle_panel != NULL) {
         s_idle_shown = true;
@@ -2192,8 +2332,13 @@ static void enter_sleep(void) {
         s_set_brightness(0);
     }
 
+    // The panel is off: tell the policy so it does not re-send this value and
+    // so it knows the next update into SLEEP needs no brightness at all.
+    oled_care_note_applied_brightness(&s_care, 0U);
+
     if (s_set_sleep != NULL) {
         s_set_sleep(true);
+        s_sleep_sent = true;
     }
 
     /*
@@ -2212,13 +2357,18 @@ static void enter_sleep(void) {
     }
 }
 
-void ui_wake(void) {
+static void wake_with(ui_wake_source_t source) {
     if (s_tv == NULL) {
+        note_user_activity();
         s_idle_s = 0;
         return;
     }
 
-    // Reset LVGL inactivity tracking.
+    note_user_activity();
+
+    // Keep LVGL's own counter fresh too. It is not what the timeouts use any
+    // more, but anything else asking about inactivity should not see a stale
+    // value.
     lv_display_t *display = lv_display_get_default();
 
     if (display != NULL) {
@@ -2226,6 +2376,7 @@ void ui_wake(void) {
     }
 
     s_idle_s = 0;
+    s_wake = source;
 
     if (s_pwr == UI_PWR_ACTIVE) {
         return;
@@ -2261,10 +2412,12 @@ void ui_wake(void) {
     // is visible here instead of hidden inside the display driver.
     if (was_asleep && s_set_sleep != NULL) {
         s_set_sleep(false);
+        s_sleep_sent = false;
     }
 
     if (s_set_brightness != NULL) {
         s_set_brightness(s_cfg.brightness);
+        oled_care_note_applied_brightness(&s_care, s_cfg.brightness);
     }
 
     if (was_asleep && display != NULL) {
@@ -2276,6 +2429,133 @@ void ui_wake(void) {
          */
         lv_obj_invalidate(lv_screen_active());
     }
+}
+
+void ui_wake(void) {
+    wake_with(UI_WAKE_EXPLICIT);
+}
+
+/*
+ * Pending requests from the platform side.
+ *
+ * The HTTP server has its own task and LVGL is not thread-safe, so the web
+ * panel (and anything else outside the LVGL task) must not call into the UI
+ * directly. It leaves a value here instead, and the 1 Hz UI tick applies it.
+ * The cost is up to a second of latency; the alternative is LVGL calls from
+ * the server task, which is how a screen ends up half redrawn or stuck.
+ *
+ * "Last value wins" on purpose: dragging the brightness slider writes this
+ * many times per second and only the final value matters.
+ */
+static volatile bool s_req_brightness_pending;
+static volatile uint8_t s_req_brightness;
+
+static volatile bool s_req_care_pending;
+static volatile bool s_req_care_enabled;
+static volatile uint16_t s_req_care_interval_s;
+static volatile uint8_t s_req_care_dim_percent;
+
+void ui_request_brightness(uint8_t level) {
+    // Zero is not a brightness: it is Display OFF, which belongs to SLEEP.
+    if (level == 0) {
+        return;
+    }
+
+    s_req_brightness = level;
+    s_req_brightness_pending = true;
+}
+
+void ui_request_care_config(bool enabled, uint16_t shift_interval_s,
+                            uint8_t dim_percent) {
+    s_req_care_enabled = enabled;
+    s_req_care_interval_s = shift_interval_s;
+    s_req_care_dim_percent = dim_percent;
+    s_req_care_pending = true;
+}
+
+// Apply whatever the platform side asked for. Called from the UI tick, so it
+// runs in the LVGL task with the port lock held, and only then are the values
+// in ui_config_t and in the care policy touched.
+static void apply_pending_requests(void) {
+    if (s_req_brightness_pending) {
+        s_req_brightness_pending = false;
+        ui_set_brightness(s_req_brightness);
+    }
+
+    if (s_req_care_pending) {
+        s_req_care_pending = false;
+        ui_set_care_config(s_req_care_enabled, s_req_care_interval_s,
+                           s_req_care_dim_percent);
+    }
+}
+
+// The web panel's brightness control (the live slider and the saved value).
+// It goes through the state machine on purpose: display_set_brightness() on
+// the board silently leaves panel sleep, so calling it directly while the UI
+// believes the panel is asleep leaves the screen lit with nothing left to turn
+// it off again.
+//
+// LVGL TASK ONLY. From any other task use ui_request_brightness().
+void ui_set_brightness(uint8_t level) {
+    // Zero is not a brightness, it is "Display OFF", which is what SLEEP does.
+    if (level == 0) {
+        return;
+    }
+
+    s_cfg.brightness = level;
+
+    // The configured brightness is the ceiling for every AMOLED care state, so
+    // the policy has to learn about the change before the next update, or it
+    // would dim back to the previous value.
+    apply_care_config();
+
+    if (s_pwr == UI_PWR_ACTIVE) {
+        note_user_activity();
+
+        if (s_set_brightness != NULL) {
+            s_set_brightness(level);
+            oled_care_note_applied_brightness(&s_care, level);
+        }
+
+        return;
+    }
+
+    // Asleep or dimmed: the wake reapplies the new level on the way up.
+    wake_with(UI_WAKE_BRIGHTNESS);
+}
+
+void ui_set_care_config(bool enabled, uint16_t shift_interval_s,
+                        uint8_t dim_percent) {
+    s_care_enabled = enabled;
+    s_care_interval_s = shift_interval_s;
+    s_care_dim_percent = dim_percent;
+
+    apply_care_config();
+}
+
+void ui_care_debug(oled_care_stats_t *out) {
+    if (out == NULL) {
+        return;
+    }
+
+    oled_care_get_stats(&s_care, out);
+}
+
+void ui_power_debug(ui_power_debug_t *out) {
+    if (out == NULL) {
+        return;
+    }
+
+    out->state = (uint8_t) s_pwr;
+    out->reason = (uint8_t) s_reason;
+    out->wake = (uint8_t) s_wake;
+    out->timeout_s = (uint16_t) effective_timeout_s();
+    out->brightness = s_cfg.brightness;
+    out->dim_percent = s_care_dim_percent;
+    out->care_enabled = s_care_enabled;
+    out->on_battery = s_on_battery;
+    out->panel_sleep_issued = s_sleep_sent;
+    out->idle_s = s_idle_s;
 }
 
 void ui_set_ip(const char *ip) {
@@ -2294,48 +2574,69 @@ void ui_tick_1s(void) {
         return;
     }
 
-    // Use LVGL's inactivity timer rather than maintaining a separate
-    // touch-event counter.
-    const uint32_t inactive_ms =
-            lv_display_get_inactive_time(NULL);
+    // Anything the platform side asked for, applied here because this is the
+    // LVGL task. It counts as user activity, so it happens before the idle
+    // clock is read.
+    apply_pending_requests();
 
-    s_idle_s = inactive_ms / 1000U;
+    // Monotonic milliseconds. The care policy needs sub-second resolution to
+    // keep the shift interval from drifting; lv_tick is the same clock the
+    // activity timestamp uses.
+    const uint32_t now_ms = lv_tick_get();
 
-    // On battery, turn the display off after a shorter timeout.
-    // A zero configured timeout means no timeout when externally powered.
-    const uint32_t timeout =
-            s_on_battery
-                ? (s_cfg.screen_timeout_s != 0 &&
-                   s_cfg.screen_timeout_s < UI_BATTERY_TIMEOUT_S
-                       ? s_cfg.screen_timeout_s
-                       : UI_BATTERY_TIMEOUT_S)
-                : s_cfg.screen_timeout_s;
+    // How long since a person last did something. Not LVGL's counter: see the
+    // comment on s_user_ms.
+    const uint32_t idle_ms = lv_tick_elaps(s_user_ms);
 
-    // Wake if LVGL has registered new activity. This is the only wake path
-    // needed: the touch controller keeps running while the panel sleeps, and a
-    // pressed pointer updates the activity timestamp even with drawing off.
-    if (s_pwr != UI_PWR_ACTIVE && inactive_ms < UI_ACTIVITY_WINDOW_MS) {
-        ui_wake();
-        return;
-    }
+    s_idle_s = idle_ms / 1000U;
 
-    if (timeout == 0 || s_idle_s < timeout) {
-        return;
-    }
+    const uint32_t timeout = effective_timeout_s();
 
-    if (s_pwr == UI_PWR_ACTIVE) {
-        if (s_on_battery) {
-            // On battery there is no point in a low-brightness step: the panel
-            // goes to the deepest state straight away.
+    // Safety net, not the main wake path: the touch driver and the PRESSED
+    // handler wake the panel as soon as they run. This covers a touch that
+    // arrived between two ticks without reaching either of them.
+    if (s_pwr != UI_PWR_ACTIVE && idle_ms < UI_ACTIVITY_WINDOW_MS) {
+        wake_with(UI_WAKE_TOUCH);
+    } else if (timeout != 0 && s_idle_s >= timeout) {
+        if (s_pwr == UI_PWR_ACTIVE) {
+            if (s_on_battery) {
+                // On battery there is no point in a low-brightness step: the
+                // panel goes to the deepest state straight away.
+                s_reason = UI_REASON_BATTERY;
+                enter_sleep();
+            } else {
+                // When externally powered, dim to the idle summary first so
+                // the readings stay glanceable.
+                s_reason = UI_REASON_TIMEOUT;
+                enter_dimmed();
+            }
+        } else if (s_pwr == UI_PWR_DIMMED &&
+                   s_idle_s >= timeout + UI_SLEEP_AFTER_DIM_S) {
+            s_reason = UI_REASON_DIM_TIMEOUT;
             enter_sleep();
-        } else {
-            // When externally powered, dim to the idle summary first so the
-            // readings stay glanceable.
-            enter_dimmed(s_cfg.night_brightness);
         }
-    } else if (s_pwr == UI_PWR_DIMMED &&
-               s_idle_s >= timeout + UI_SLEEP_AFTER_DIM_S) {
-        enter_sleep();
+    }
+
+    /*
+     * AMOLED care, once per tick and for every state. It observes the power
+     * state ui.c has just settled into; it never drives it.
+     *
+     * Nothing here counts as user activity: it reads the idle clock and never
+     * writes it. It also does nothing at all when neither the offset nor the
+     * effective brightness changed, which is the common case.
+     */
+    oled_care_decision_t decision;
+
+    oled_care_update(&s_care, care_state_from_pwr(s_pwr), now_ms, &decision);
+
+    if (decision.offset_changed) {
+        apply_offset(decision.offset);
+    }
+
+    // Never in SLEEP: the sleep sequence above already turned the panel off,
+    // and a brightness command would have woken it back up.
+    if (decision.brightness_changed && s_set_brightness != NULL) {
+        s_set_brightness(decision.brightness);
     }
 
     // Pages are switched manually; there is no automatic rotation.

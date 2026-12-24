@@ -1,10 +1,12 @@
 .PHONY: help firmware firmware-configure firmware-clean \
-        sim sim-configure sim-clean clean
+        sim sim-configure sim-clean test test-configure test-clean clean
 
 IDF_PY ?= idf.py
 BUILD_JOBS ?= $(shell nproc)
 SIM_DIR := sim
 SIM_BUILD_DIR := $(SIM_DIR)/build
+TEST_DIR := tests
+TEST_BUILD_DIR := $(TEST_DIR)/build
 
 help:
 	@echo "Monitor-SEN66 build targets:"
@@ -14,6 +16,8 @@ help:
 	@echo "  make sim                Build SDL2 simulator"
 	@echo "  make sim-configure      Configure simulator"
 	@echo "  make sim-clean          Clean simulator build"
+	@echo "  make test               Build and run the host tests"
+	@echo "  make test-clean         Clean the host test build"
 	@echo "  make clean              Clean both builds"
 
 # ESP-IDF firmware
@@ -39,5 +43,16 @@ sim-run: sim
 sim-clean:
 	rm -rf $(SIM_BUILD_DIR)
 
+# Host tests for the pure logic modules (no ESP-IDF, no LVGL, no board)
+test: test-configure
+	cmake --build $(TEST_BUILD_DIR) -j$(BUILD_JOBS)
+	ctest --test-dir $(TEST_BUILD_DIR) --output-on-failure
+
+test-configure:
+	cmake -S $(TEST_DIR) -B $(TEST_BUILD_DIR)
+
+test-clean:
+	rm -rf $(TEST_BUILD_DIR)
+
 # Clean everything
-clean: firmware-clean sim-clean
+clean: firmware-clean sim-clean test-clean

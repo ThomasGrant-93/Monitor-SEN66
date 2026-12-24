@@ -10,6 +10,8 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 
+#include "oled_care.h"
+
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/portmacro.h"
@@ -30,6 +32,13 @@
 
 #define SETTINGS_MIN_BLOB_SIZE \
     (offsetof(settings_t, pages_mask) + sizeof(((settings_t *)0)->pages_mask))
+
+/*
+ * Size of the settings blob written before AMOLED care existed. A blob at most
+ * this long carries no care fields, so the dim percentage has to be derived
+ * from the absolute night brightness it does carry.
+ */
+#define SETTINGS_OLED_CARE_OFFSET offsetof(settings_t, oled_care_enabled)
 
 
 static const char *TAG = "settings";
@@ -521,11 +530,37 @@ static bool language_valid(const char *lang) {
  * This function never accesses global state and must be called
  * with a writable settings structure.
  */
-static void settings_sanitize(settings_t *s) {
+/*
+ * Convert the pre-AMOLED-care absolute night brightness into a percentage of
+ * the configured brightness, so an upgraded installation keeps the dim level
+ * it already had. With the factory values (brightness 180, night 20) this
+ * yields 11 %, which reproduces the old level of 20.
+ */
+static void settings_derive_dim_percent(settings_t *s) {
     if (s == NULL) {
         return;
     }
 
+    const unsigned active = (s->brightness != 0U) ? s->brightness : 1U;
+
+    unsigned percent =
+            ((unsigned) s->night_brightness * 100U + active / 2U) / active;
+
+    if (percent < OLED_CARE_DIM_PERCENT_MIN) {
+        percent = OLED_CARE_DIM_PERCENT_MIN;
+    }
+
+    if (percent > OLED_CARE_DIM_PERCENT_MAX) {
+        percent = OLED_CARE_DIM_PERCENT_MAX;
+    }
+
+    s->dim_brightness_percent = (uint8_t) percent;
+}
+
+static void settings_sanitize(settings_t *s) {
+    if (s == NULL) {
+        return;
+    }
     /*
      * Ensure that all fixed-size strings are terminated.
      */
@@ -636,6 +671,25 @@ static void settings_sanitize(settings_t *s) {
         s->noise_offset_db > 200) {
         s->noise_offset_db = 112;
     }
+
+    /*
+     * AMOLED care. The policy module owns the bounds, so the same sanitizer
+     * that clamps a runtime configuration also validates what comes out of
+     * NVS. Zero means "unset" for the interval and the percentage and is
+     * replaced by the default profile.
+     */
+    oled_care_config_t care = {
+        .enabled = s->oled_care_enabled,
+        .shift_interval_s = s->pixel_shift_interval_s,
+        .dim_percent = s->dim_brightness_percent,
+        .active_brightness = s->brightness,
+    };
+
+    oled_care_config_sanitize(&care);
+
+    s->oled_care_enabled = care.enabled;
+    s->pixel_shift_interval_s = care.shift_interval_s;
+    s->dim_brightness_percent = care.dim_percent;
 }
 
 
@@ -677,6 +731,8 @@ void settings_defaults(settings_t *s) {
     s->brightness = 180U;
     s->night_brightness = 20U;
 
+    // Zero means "never": out of the box the screen stays on, because this is
+    // a monitor and the readings are meant to be readable at a glance.
     s->screen_timeout_s = 0U;
     s->page_dwell_s = 12U;
 
@@ -698,6 +754,12 @@ void settings_defaults(settings_t *s) {
     copy_string(s->lang, sizeof(s->lang), "en");
 
     s->noise_offset_db = 112;
+
+    // AMOLED care, Balanced profile: pixel shifting on, every 5 minutes, and
+    // the dimmed state at a quarter of the configured brightness.
+    s->oled_care_enabled = true;
+    s->pixel_shift_interval_s = OLED_CARE_SHIFT_INTERVAL_DEFAULT_S;
+    s->dim_brightness_percent = OLED_CARE_DIM_PERCENT_DEFAULT;
 }
 
 
@@ -860,6 +922,15 @@ esp_err_t settings_load(void) {
      */
     if (tmp.pages_mask == 0x1FU) {
         tmp.pages_mask = PAGE_MASK_ALL;
+    }
+
+    /*
+     * A blob no longer than the pre-AMOLED-care structure carries no care
+     * fields: derive the dim percentage from the night brightness it does
+     * carry so the panel does not change level on upgrade.
+     */
+    if (len <= SETTINGS_OLED_CARE_OFFSET) {
+        settings_derive_dim_percent(&tmp);
     }
 
     settings_sanitize(&tmp);

@@ -253,15 +253,38 @@ Six pages, **you swipe through them and they do not rotate on their own**.
 Without touching anything the screen goes through three states, governed by
 `screen_timeout_s`:
 
-| State      | When                                                   | What happens                                                          |
-|------------|--------------------------------------------------------|-----------------------------------------------------------------------|
-| **Active** | —                                                      | Normal brightness                                                     |
-| **Dimmed** | On reaching `screen_timeout_s` (fixed 30 s on battery) | Brightness `night_brightness` and **idle view with the nine metrics** |
-| **Asleep** | 30 s after dimming                                     | The CO5300 receives Display OFF + Sleep IN and LVGL stops redrawing   |
+| State      | When                                                   | What happens                                                                   |
+|------------|--------------------------------------------------------|--------------------------------------------------------------------------------|
+| **Active** | —                                                      | Configured brightness                                                          |
+| **Dimmed** | On reaching `screen_timeout_s` (fixed 30 s on battery) | `dim_brightness_percent` % of it, and **idle view with the nine metrics**      |
+| **Asleep** | 30 s after dimming                                     | The CO5300 receives Display OFF + Sleep IN and LVGL stops redrawing            |
 
 Touching it goes back to exactly the page you were on. On battery it does not
 go through dimming: it goes straight to asleep. With `screen_timeout_s = 0`
 and external power the panel is left alone.
+
+### AMOLED care
+
+Because the panel is AMOLED, the pixels that are always lit age faster than the
+ones that are not: leave a static UI on it for months and you get faint ghosts
+of the ring and the big number. The "Balanced" profile does two cheap things
+about it, and **neither of them is a guarantee against burn-in**:
+
+- **Pixel shifting.** Every 5 minutes (configurable from the web panel) the
+  whole interface moves by 2 px, cycling through eight positions around the
+  origin: (0,0), (+2,0), (+2,+2), (0,+2), (−2,+2), (−2,0), (−2,−2), (0,−2) and
+  back. It is a single translation of the whole UI, so touch follows it. When
+  the panel goes to sleep the UI returns to (0,0) and the timer restarts on
+  wake, so a night asleep does not queue up a burst of shifts. Shifting is not
+  "activity": it does not keep the screen awake.
+- **Dimming on idle** is part of the same switch, and the dimmed level is a
+  **percentage** of your brightness (25 % by default), so it follows whatever
+  brightness you pick.
+
+The numbers in `/api/state` under `care` (time in each state, shifts, sleeps,
+wakes) are **exposure estimates** worked out from the clock, not measurements of
+the panel. The device does not measure luminance, current or pixel wear, and no
+power saving from this has been measured on hardware.
 
 On AMOLED black is a pixel turned off, so a black background draws nothing and
 dimming on inactivity really does save power. Putting the panel to sleep is one
@@ -331,9 +354,11 @@ redrawing blindly.
 
 ## Settings (web panel)
 
-Network and MQTT, name in HA, language, time zone and NTP, normal and dimmed
-brightness, time until dimming, seconds per page, visible pages (bitmask),
-chart window, temperature correction,
+Network and MQTT, name in HA, language, time zone and NTP, normal brightness
+and the dimmed level as a percentage of it, time until dimming, the AMOLED
+pixel shift (on/off and the interval),
+seconds per page, visible pages (bitmask), chart window, temperature
+correction,
 altitude, CO₂ self-calibration and the **audible alert**: turning it on, the
 threshold at which it goes off, the threshold at which it shuts up and the
 volume.
@@ -346,7 +371,10 @@ the panel lowers it on its own and says so in the log.
 
 On saving, **the device reboots**: it is the clean way to apply the network,
 the MQTT, the pages and the sensor's own settings all at once, without leaving
-anything half-done. Brightness, though, is applied instantly.
+anything half-done. Brightness, the dim percentage and the AMOLED care profile
+are live: the web server runs on its own task and LVGL is not thread-safe, so
+it *requests* them and the UI task applies them on its next tick, within a
+second.
 
 There are also buttons to **clean the sensor's fan**, to **test the speaker**
 and to **upload a `.bin`** and update over OTA. The cleaning also fires **on
@@ -575,25 +603,32 @@ main/
   sen66.c         sensor I2C driver (own bus, CRC-8, auto-detect)
   air.c           pure logic: metrics, thresholds, levels, colors
   history.c       24 h circular history in PSRAM
-  ui.c            the five pages (LVGL only, no ESP-IDF)
+  ui.c            the six pages (LVGL only, no ESP-IDF)
+  oled_care.c     AMOLED care policy: pixel shift + brightness (pure logic)
   net.c           WiFi station + portal + SNTP
   ha_mqtt.c       auto-discovery and publishing
   webcfg.c        web server, JSON API and OTA
   settings.c      persistence in NVS
   rtc_pcf85063.c  RTC (real time with no network)
 sim/              SDL2 simulator that reuses air.c, history.c and ui.c
+tests/            host tests (CTest) for the pure logic: make test
 ```
 
-`air.c`, `history.c` and `ui.c` include nothing from ESP-IDF: that is what
-makes it possible to compile them the same way on the PC.
+`air.c`, `history.c`, `ui.c` and `oled_care.c` include nothing from ESP-IDF: that
+is what makes it possible to compile them the same way on the PC. `oled_care.c`
+does not include LVGL either, which is why the host tests can run it directly.
 
 ## Status
 
-It builds clean (ESP-IDF 5.5.2, 1.5 MB, no warnings) and the UI is verified in
-the simulator page by page. **It has not yet been tested against real
-hardware** — the SEN66 is on its way. Once assembled, the `BOARD_LCD_ROTATION`
-screen rotation still has to be adjusted depending on how the USB-C ends up in
-the case.
+It builds clean (no warnings) and the UI is verified in the simulator page by
+page. Display, touch, RTC and SEN66 were confirmed on the board on 2026-08-20;
+the SEN66 is on I2C bus 1 at 100 kHz. **The AMOLED care profile is verified in
+the simulator and by the host tests, not on the panel**: the shift geometry is
+checked automatically, but the wear this is meant to avoid, and the power saved
+by dimming, have not been measured.
+
+Once the board goes into the case, the `BOARD_LCD_ROTATION` screen rotation
+still has to be adjusted depending on how the USB-C ends up.
 
 ## License
 

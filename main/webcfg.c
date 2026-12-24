@@ -119,9 +119,18 @@ static const char k_page[] =
         "</select>\n"
         "<label>Brightness <span class=val id=bv></span></label>\n"
         "<input name=brightness type=range min=1 max=255 oninput=vivo(this)>\n"
-        "<label>Dimmed brightness <span class=val id=nv></span></label>\n"
-        "<input name=night_brightness type=range min=0 max=255 oninput=vivo(this)>\n"
-        "<div class=hint>Changes take effect immediately. Press Save and reboot to store them.</div>\n"
+        "<label>Dimmed brightness <span class=val id=nv></span>% of the above</label>\n"
+        "<input name=dim_brightness_percent type=range min=1 max=100 oninput=vivo(this)>\n"
+        "<div class=grid>\n"
+        "<div><label>AMOLED pixel shift</label><select name=oled_care_enabled>\n"
+        "<option value=1>Enabled (recommended)</option><option value=0>Disabled</option>\n"
+        "</select></div>\n"
+        "<div><label>Shift the image every</label><select name=pixel_shift_interval_s>\n"
+        "<option value=60>1 minute</option><option value=300>5 minutes</option>\n"
+        "<option value=600>10 minutes</option><option value=1800>30 minutes</option>\n"
+        "</select></div>\n"
+        "</div>\n"
+        "<div class=hint>Changes take effect within a second; press Save and reboot to store them. AMOLED care nudges the whole image by up to 2 px on a schedule so the wear is spread over more pixels, and dims the panel when it is left idle. It is a mitigation, not a guarantee against burn-in.</div>\n"
         "<div class=grid>\n"
         "<div><label>Dim screen after (sleeps 30 s later)</label><select name=screen_timeout_s>\n"
         "<option value=0>Never</option><option value=30>30 seconds</option>\n"
@@ -203,7 +212,7 @@ static const char k_page[] =
         "humidity:['Humidity','%'],voc:['VOC',''],nox:['NOx',''],noise:['Noise','dB']};\n"
         "const NIV={GOOD:'Good',FAIR:'Fair',MODERATE:'Moderate',POOR:'Poor','VERY POOR':'Very poor'};\n"
         "function vivo(e){\n"
-        " const s={brightness:'bv',night_brightness:'nv',alarm_volume:'av'}[e.name];\n"
+        " const s={brightness:'bv',dim_brightness_percent:'nv',alarm_volume:'av'}[e.name];\n"
         " if(s)document.getElementById(s).textContent=e.value;\n"
         " if(e.name=='brightness')fetch('/api/brightness?v='+e.value,{method:'POST'});\n"
         "}\n"
@@ -225,7 +234,7 @@ static const char k_page[] =
         "  if(e.type=='select-one'&&e.selectedIndex<0){\n"
         "   const o=document.createElement('option');o.value=v;o.textContent=v+' (current)';\n"
         "   e.appendChild(o);e.value=v}\n"
-        "  if(e.type=='range'){const s={brightness:'bv',night_brightness:'nv',alarm_volume:'av'}[k];\n"
+        "  if(e.type=='range'){const s={brightness:'bv',dim_brightness_percent:'nv',alarm_volume:'av'}[k];\n"
         "   if(s)document.getElementById(s).textContent=e.value}}}\n"
         "document.getElementById('f').onsubmit=async ev=>{ev.preventDefault();\n"
         " const d=Object.fromEntries(new FormData(ev.target));\n"
@@ -274,7 +283,10 @@ static esp_err_t h_state(httpd_req_t *req) {
         snprintf(sensor, sizeof(sensor), "no response");
     }
 
-    char json[880];
+    // Sized for every metric plus the AMOLED care block: snprintf truncates
+    // rather than overflowing, but a truncated body would not be valid JSON.
+    char json[1152];
+
     int n = snprintf(json, sizeof(json),
                      "{\"name\":\"%s\",\"version\":\"%s\",\"id\":\"%s\",\"ip\":\"%s\","
                      "\"rssi\":%d,\"mqtt\":%s,\"sensor\":\"%s\",\"age_s\":%u,",
@@ -290,6 +302,26 @@ static esp_err_t h_state(httpd_req_t *req) {
                   (unsigned) idle_s, dimmed ? "true" : "false",
                   idle_shown ? "true" : "false",
                   asleep ? "true" : "false");
+
+    // AMOLED care. These are exposure ESTIMATES derived from the time spent in
+    // each power state and the number of pixel shifts; they are not a
+    // measurement of luminance, panel current or pixel degradation.
+    {
+        oled_care_stats_t care;
+        ui_care_debug(&care);
+        n += snprintf(json + n, sizeof(json) - n,
+                      "\"care\":{\"shift_x\":%d,\"shift_y\":%d,\"shifts\":%u,"
+                      "\"sleeps\":%u,\"wakes\":%u,\"brightness\":%u,"
+                      "\"active_s\":%u,\"dimmed_s\":%u,\"sleep_s\":%u},",
+                      (int) care.offset.x, (int) care.offset.y,
+                      (unsigned) care.shifts,
+                      (unsigned) care.sleep_transitions,
+                      (unsigned) care.wake_transitions,
+                      (unsigned) care.brightness,
+                      (unsigned) care.active_s,
+                      (unsigned) care.dimmed_s,
+                      (unsigned) care.sleep_s);
+    }
 
     // Battery: it is the only thing that can be queried with the USB
     // unplugged, so it is the tool for measuring the real consumption on
@@ -346,17 +378,19 @@ static esp_err_t h_settings_get(httpd_req_t *req) {
                      "{\"wifi_ssid\":\"%s\",\"mqtt_uri\":\"%s\",\"mqtt_user\":\"%s\","
                      "\"mqtt_prefix\":\"%s\",\"device_name\":\"%s\",\"lang\":\"%s\","
                      "\"tz\":\"%s\",\"ntp\":\"%s\","
-                     "\"brightness\":%u,\"night_brightness\":%u,\"screen_timeout_s\":%u,"
+                     "\"brightness\":%u,\"dim_brightness_percent\":%u,\"screen_timeout_s\":%u,"
                      "\"page_dwell_s\":%u,\"chart_span_min\":%u,\"pages_mask\":%u,"
                      "\"temp_offset\":%.1f,\"altitude_m\":%u,\"co2_asc\":%d,"
                      "\"alarm_enabled\":%d,\"alarm_co2_ppm\":%u,\"alarm_clear_ppm\":%u,"
-                     "\"alarm_volume\":%u,\"noise_offset_db\":%d}",
+                     "\"alarm_volume\":%u,\"noise_offset_db\":%d,"
+                     "\"oled_care_enabled\":%d,\"pixel_shift_interval_s\":%u}",
                      c->wifi_ssid, c->mqtt_uri, c->mqtt_user, c->mqtt_prefix, c->device_name, c->lang,
-                     c->tz, c->ntp, c->brightness, c->night_brightness, c->screen_timeout_s,
+                     c->tz, c->ntp, c->brightness, c->dim_brightness_percent, c->screen_timeout_s,
                      c->page_dwell_s, c->chart_span_min, c->pages_mask,
                      c->temp_offset_dc / 10.0f, c->altitude_m, c->co2_asc ? 1 : 0,
                      c->alarm_enabled ? 1 : 0, c->alarm_co2_ppm, c->alarm_clear_ppm,
-                     c->alarm_volume, c->noise_offset_db);
+                     c->alarm_volume, c->noise_offset_db,
+                     c->oled_care_enabled ? 1 : 0, c->pixel_shift_interval_s);
 
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, json, n);
@@ -443,8 +477,22 @@ static esp_err_t h_settings_post(httpd_req_t *req) {
 
     double d;
     if (get_num(root, "brightness", &d)) cfg.brightness = (uint8_t) (d < 1 ? 1 : (d > 255 ? 255 : d));
-    if (get_num(root, "night_brightness", &d)) cfg.night_brightness = (uint8_t) (d < 0 ? 0 : (d > 255 ? 255 : d));
-    if (get_num(root, "screen_timeout_s", &d)) cfg.screen_timeout_s = (uint16_t) (d < 0 ? 0 : d);
+    if (get_num(root, "dim_brightness_percent", &d)) {
+        cfg.dim_brightness_percent = (uint8_t) (d < OLED_CARE_DIM_PERCENT_MIN
+                                                    ? OLED_CARE_DIM_PERCENT_MIN
+                                                    : (d > OLED_CARE_DIM_PERCENT_MAX
+                                                           ? OLED_CARE_DIM_PERCENT_MAX
+                                                           : d));
+    }
+    if (get_num(root, "oled_care_enabled", &d)) cfg.oled_care_enabled = (d != 0);
+    if (get_num(root, "pixel_shift_interval_s", &d)) {
+        cfg.pixel_shift_interval_s = (uint16_t) (d < OLED_CARE_SHIFT_INTERVAL_MIN_S
+                                                     ? OLED_CARE_SHIFT_INTERVAL_MIN_S
+                                                     : (d > OLED_CARE_SHIFT_INTERVAL_MAX_S
+                                                            ? OLED_CARE_SHIFT_INTERVAL_MAX_S
+                                                            : d));
+    }
+    if (get_num(root, "screen_timeout_s", &d)) cfg.screen_timeout_s = (uint16_t) (d < 0 ? 0 : (d > 65535 ? 65535 : d));
     if (get_num(root, "page_dwell_s", &d)) cfg.page_dwell_s = (uint16_t) (d < 0 ? 0 : d);
     if (get_num(root, "chart_span_min", &d)) cfg.chart_span_min = (uint16_t) (d < 5 ? 5 : (d > 1440 ? 1440 : d));
     if (get_num(root, "pages_mask", &d)) cfg.pages_mask = (uint8_t) (d < 1 ? 1 : (d > 63 ? 63 : d));
@@ -467,7 +515,17 @@ static esp_err_t h_settings_post(httpd_req_t *req) {
                  cfg.alarm_clear_ppm);
     }
 
-    display_set_brightness(cfg.brightness); // this one is noticeable right away
+    // Through the UI, not through display_set_brightness(): that path leaves
+    // panel sleep behind the power manager's back, which would leave the panel
+    // lit forever with the UI still believing it is asleep. It is a *request*:
+    // this runs on the HTTP server task and LVGL is not thread-safe, so the UI
+    // task applies it on its next tick.
+    ui_request_brightness(cfg.brightness);
+
+    // AMOLED care goes the same way, so it is in effect before the reboot
+    // instead of only after it.
+    ui_request_care_config(cfg.oled_care_enabled, cfg.pixel_shift_interval_s,
+                           cfg.dim_brightness_percent);
     sound_set_volume(cfg.alarm_volume); // so the test button uses the new one
 
     if (settings_set(&cfg) != ESP_OK) {
@@ -508,20 +566,27 @@ static esp_err_t h_backup(httpd_req_t *req) {
     }
 
     const settings_t *c = settings_get();
-    char json[900];
+    // Every field at its maximum, with the passwords: the old 900 was already
+    // within a byte of the limit and would have started truncating (invalid
+    // JSON) rather than failing loudly.
+    char json[1200];
     int n = snprintf(json, sizeof(json),
                      "{\"wifi_ssid\":\"%s\",\"mqtt_uri\":\"%s\",\"mqtt_user\":\"%s\","
                      "\"mqtt_prefix\":\"%s\",\"device_name\":\"%s\",\"lang\":\"%s\","
                      "\"tz\":\"%s\",\"ntp\":\"%s\",\"brightness\":%u,"
-                     "\"night_brightness\":%u,\"screen_timeout_s\":%u,\"chart_span_min\":%u,"
+                     "\"screen_timeout_s\":%u,\"chart_span_min\":%u,"
                      "\"pages_mask\":%u,\"temp_offset\":%.1f,\"altitude_m\":%u,"
                      "\"co2_asc\":%d,\"alarm_enabled\":%d,\"alarm_co2_ppm\":%u,"
-                     "\"alarm_clear_ppm\":%u,\"alarm_volume\":%u",
+                     "\"alarm_clear_ppm\":%u,\"alarm_volume\":%u,"
+                     "\"dim_brightness_percent\":%u,\"oled_care_enabled\":%d,"
+                     "\"pixel_shift_interval_s\":%u",
                      c->wifi_ssid, c->mqtt_uri, c->mqtt_user, c->mqtt_prefix, c->device_name,
-                     c->lang, c->tz, c->ntp, c->brightness, c->night_brightness,
+                     c->lang, c->tz, c->ntp, c->brightness,
                      c->screen_timeout_s, c->chart_span_min, c->pages_mask,
                      c->temp_offset_dc / 10.0, c->altitude_m, c->co2_asc,
-                     c->alarm_enabled, c->alarm_co2_ppm, c->alarm_clear_ppm, c->alarm_volume);
+                     c->alarm_enabled, c->alarm_co2_ppm, c->alarm_clear_ppm, c->alarm_volume,
+                     c->dim_brightness_percent, c->oled_care_enabled ? 1 : 0,
+                     c->pixel_shift_interval_s);
 
     if (con_secretos) {
         n += snprintf(json + n, sizeof(json) - n,
@@ -615,7 +680,9 @@ static esp_err_t h_brightness(httpd_req_t *req) {
     int b = atoi(v);
     if (b < 1) b = 1;
     if (b > 255) b = 255;
-    display_set_brightness((uint8_t) b);
+    // As above: the UI owns the panel state, so it also owns the brightness.
+    // Requested, not applied: this handler is on the server task.
+    ui_request_brightness((uint8_t) b);
     return httpd_resp_sendstr(req, "ok");
 }
 

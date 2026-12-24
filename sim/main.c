@@ -61,6 +61,15 @@ static uint32_t s_flush_count;
 static uint64_t s_flush_pixels;
 static lv_display_flush_cb_t s_real_flush;
 
+// --border-check: after every capture, verify that the outer pixels of the
+// frame are still background. The AMOLED pixel shift translates the whole UI
+// container, so this is the regression test for "the shift never pushes
+// content off the 466x466 panel".
+static bool s_border_check;
+static bool s_border_failed;
+
+#define BORDER_MARGIN_PX 2
+
 // Draw work totals, reported by --stats.
 //
 // SDL's performance counter is used instead of clock() so that the numbers do
@@ -73,6 +82,21 @@ static uint64_t s_perf_freq;
 // --idle-after N: force the inactivity timeout even in screenshot mode, so the
 // dimmed and sleeping states can be captured. -1 keeps the mode's default.
 static int64_t s_idle_after = -1;
+
+// --battery-after N: pretend the USB cable is unplugged N seconds in. Nothing
+// else in the simulator tells the UI which power source it is on, so without
+// this the battery profile (no dimming step, 30 s cap) is never exercised.
+static int64_t s_battery_after = -1;
+
+// --brightness-at N: the web panel's brightness slider, N seconds in. This is
+// the route that used to leave the panel lit forever, so it has to be
+// reachable from the harness.
+static int64_t s_brightness_after = -1;
+
+// --shift-interval SEC: override the AMOLED care pixel-shift interval so the
+// shifted layouts can be captured in seconds instead of the 5 minutes of the
+// Balanced profile. -1 keeps the default.
+static int64_t s_shift_interval = -1;
 
 static void sim_set_brightness(uint8_t level) {
     s_panel_level = level;
@@ -119,6 +143,10 @@ static void print_usage(const char *program) {
         "  --idle-log             Log screen power transitions and refresh activity\n"
         "  --idle-after SEC       Force the inactivity timeout even with --shots\n"
         "  --wake-at SEC          Wake the screen SEC seconds after start (once)\n"
+        "  --battery-after SEC    Pretend USB was unplugged SEC seconds in\n"
+        "  --brightness-at SEC    Send a brightness change SEC seconds in\n"
+        "  --shift-interval SEC   Pixel-shift interval (min 5, default 300)\n"
+        "  --border-check         Fail if a capture reaches the display edge\n"
         "  --shots DIR N          Save N BMP screenshots to DIR and exit\n"
         "  --stats                Print drawing work totals at the end\n"
         "\n"
@@ -344,6 +372,39 @@ static bool parse_arguments(
             }
 
             i++;
+        } else if (strcmp(arg, "--battery-after") == 0) {
+            if (i + 1 >= argc ||
+                !parse_integer(argv[i + 1], 0, INT_MAX, &s_battery_after)) {
+                fprintf(stderr, "--battery-after requires a number of seconds\n");
+                return false;
+            }
+
+            i++;
+        } else if (strcmp(arg, "--brightness-at") == 0) {
+            if (i + 1 >= argc ||
+                !parse_integer(argv[i + 1], 0, INT_MAX, &s_brightness_after)) {
+                fprintf(stderr,
+                        "--brightness-at requires a number of seconds\n");
+                return false;
+            }
+
+            i++;
+        } else if (strcmp(arg, "--shift-interval") == 0) {
+            if (i + 1 >= argc ||
+                !parse_integer(argv[i + 1],
+                               OLED_CARE_SHIFT_INTERVAL_MIN_S,
+                               OLED_CARE_SHIFT_INTERVAL_MAX_S,
+                               &s_shift_interval)) {
+                fprintf(stderr,
+                        "--shift-interval requires %u..%u seconds\n",
+                        (unsigned) OLED_CARE_SHIFT_INTERVAL_MIN_S,
+                        (unsigned) OLED_CARE_SHIFT_INTERVAL_MAX_S);
+                return false;
+            }
+
+            i++;
+        } else if (strcmp(arg, "--border-check") == 0) {
+            s_border_check = true;
         } else {
             fprintf(stderr, "Unknown option: %s\n", arg);
             return false;
@@ -625,6 +686,61 @@ static bool save_bmp(
     return true;
 }
 
+// True when every pixel within `margin` of the frame edge is background. On
+// this UI the background is black and the nearest content is 18 px from the
+// edge (the 430 px charts), so a 2 px margin is a safe, strict check that the
+// pixel shift has not pushed anything out of the panel.
+static bool border_is_black(const lv_draw_buf_t *buf, int margin) {
+    if (buf == NULL || buf->data == NULL || margin <= 0) {
+        return true;
+    }
+
+    // The 4-bytes-per-pixel walk below assumes the snapshot format; anything
+    // else would read the wrong bytes, so skip the check rather than lie.
+    if (buf->header.cf != LV_COLOR_FORMAT_XRGB8888) {
+        return true;
+    }
+
+    const uint32_t width = buf->header.w;
+    const uint32_t height = buf->header.h;
+    const uint32_t stride = buf->header.stride;
+    const uint32_t m = (uint32_t) margin;
+
+    if (width <= 2U * m || height <= 2U * m) {
+        return true;
+    }
+
+    for (uint32_t y = 0; y < height; y++) {
+        const uint8_t *row = buf->data + (size_t) y * stride;
+
+        const bool edge_row = (y < m || y >= height - m);
+
+        for (uint32_t x = 0; x < width; x++) {
+            const bool edge_col = (x < m || x >= width - m);
+
+            if (!edge_row && !edge_col) {
+                // Interior row: jump to the right edge.
+                x = width - m - 1U;
+                continue;
+            }
+
+            const uint8_t *px = row + (size_t) x * 4U;
+
+            // XRGB8888: the fourth byte is the unused channel (0xFF here), so
+            // only the three colour bytes say whether the pixel is background.
+            if ((px[0] | px[1] | px[2]) != 0U) {
+                fprintf(stderr,
+                        "Border check FAILED at (%u,%u): the pixel shift "
+                        "reaches the display edge\n",
+                        (unsigned) x, (unsigned) y);
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
 // Capture the active LVGL screen and save it as a BMP.
 static bool take_shot(const char *dir, int index) {
     lv_draw_buf_t *snapshot = lv_snapshot_take(
@@ -635,6 +751,10 @@ static bool take_shot(const char *dir, int index) {
     if (snapshot == NULL) {
         fprintf(stderr, "Snapshot failed\n");
         return false;
+    }
+
+    if (s_border_check && !border_is_black(snapshot, BORDER_MARGIN_PX)) {
+        s_border_failed = true;
     }
 
     char path[512];
@@ -840,7 +960,14 @@ int main(int argc, char **argv) {
         .pages_mask = (1U << UI_PAGE_COUNT) - 1U,
         .chart_span_min = 60,
         .brightness = 200,
-        .night_brightness = 20,
+
+        // The Balanced AMOLED care profile, with the shift interval overridable
+        // so the shifted layouts can be reached in a few seconds.
+        .dim_brightness_percent = OLED_CARE_DIM_PERCENT_DEFAULT,
+        .care_enabled = true,
+        .care_shift_interval_s = s_shift_interval >= 0
+                                     ? (uint16_t) s_shift_interval
+                                     : OLED_CARE_SHIFT_INTERVAL_DEFAULT_S,
 
         // Screenshot mode must not switch to the idle overlay unless
         // --idle-after asks for it, so the dimmed view can be captured too.
@@ -871,6 +998,13 @@ int main(int argc, char **argv) {
         offset
     );
 
+    printf(
+        "AMOLED care: %s, pixel shift every %us, dim to %u%% of brightness\n",
+        cfg.care_enabled ? "on" : "off",
+        (unsigned) cfg.care_shift_interval_s,
+        (unsigned) cfg.dim_brightness_percent
+    );
+
     // -------------------------------------------------------------------------
     // Runtime state
     // -------------------------------------------------------------------------
@@ -896,7 +1030,10 @@ int main(int argc, char **argv) {
     int64_t last_virtual_second = -1;
 
     bool wake_done = false;
+    bool battery_done = false;
+    bool brightness_done = false;
     uint64_t next_log_ms = 0;
+    uint32_t last_logged_shifts = 0;
 
     air_sample_t sample;
     air_sample_clear(&sample);
@@ -1039,6 +1176,28 @@ int main(int argc, char **argv) {
         }
 
         // ---------------------------------------------------------------------
+        // Simulated power source
+        //
+        // --battery-after unplugs the cable once. Switching to battery must not
+        // wake the screen: the idle timer keeps running and the shorter battery
+        // profile takes over.
+        // ---------------------------------------------------------------------
+
+        if (!battery_done && s_battery_after >= 0 &&
+            elapsed_ms >= (uint64_t) s_battery_after * 1000U) {
+            battery_done = true;
+            ui_set_on_battery(true);
+        }
+
+        // The web panel's brightness slider, exactly as webcfg.c drives it:
+        // request from the "server" side, applied by the UI tick.
+        if (!brightness_done && s_brightness_after >= 0 &&
+            elapsed_ms >= (uint64_t) s_brightness_after * 1000U) {
+            brightness_done = true;
+            ui_request_brightness(120);
+        }
+
+        // ---------------------------------------------------------------------
         // Screen power log
         //
         // Printed from the first dim onwards, throttled to 4 Hz. "flushes" is
@@ -1047,24 +1206,40 @@ int main(int argc, char **argv) {
         // ---------------------------------------------------------------------
 
         if (s_idle_log && now_ms >= next_log_ms) {
-            next_log_ms = now_ms + 250;
+            ui_power_debug_t power;
 
-            uint32_t idle_s = 0;
-            bool dimmed = false, idle_shown = false, asleep = false;
+            ui_power_debug(&power);
 
-            ui_idle_debug(&idle_s, &dimmed, &idle_shown, &asleep);
+            oled_care_stats_t care;
+            ui_care_debug(&care);
 
-            if (dimmed || asleep || s_sleep_requests > 0) {
+            // A pixel shift is an event: it is worth a line even in ACTIVE,
+            // where the periodic log is off.
+            const bool shifted = (care.shifts != last_logged_shifts);
+
+            if (power.state != UI_PWR_ACTIVE ||
+                s_sleep_requests > 0 ||
+                shifted) {
+                next_log_ms = now_ms + 250;
+                last_logged_shifts = care.shifts;
+
                 printf(
-                    "[idle] t=%" PRId64 "s idle=%us dim=%d sleep=%d "
-                    "level=%d sleep_req=%u panel_sleep=%d flushes=%u\n",
+                    "[idle] t=%" PRId64 "s state=%u idle=%us timeout=%us "
+                    "reason=%u wake=%u batt=%d level=%d sleep_req=%u "
+                    "panel_sleep=%d shift=%+d,%+d shifts=%u flushes=%u\n",
                     virtual_now - virtual_start,
-                    (unsigned) idle_s,
-                    dimmed ? 1 : 0,
-                    asleep ? 1 : 0,
+                    (unsigned) power.state,
+                    (unsigned) power.idle_s,
+                    (unsigned) power.timeout_s,
+                    (unsigned) power.reason,
+                    (unsigned) power.wake,
+                    power.on_battery ? 1 : 0,
                     s_panel_level,
                     (unsigned) s_sleep_requests,
                     s_panel_asleep ? 1 : 0,
+                    (int) care.offset.x,
+                    (int) care.offset.y,
+                    (unsigned) care.shifts,
                     (unsigned) s_flush_count
                 );
 
@@ -1095,6 +1270,11 @@ int main(int argc, char **argv) {
         if (shots_dir != NULL &&
             now_ms >= next_shot_ms) {
             if (!take_shot(shots_dir, shot_index)) {
+                exit_code = EXIT_FAILURE;
+                break;
+            }
+
+            if (s_border_failed) {
                 exit_code = EXIT_FAILURE;
                 break;
             }

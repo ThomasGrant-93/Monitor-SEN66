@@ -18,10 +18,12 @@ touch, PMU, RTC or audio**, and add to it whatever you learn.
   GPIO13 is `LCD_TE` and GPIO21 is `QMI_INT2`: they look free and they are not.
 - **The SEN66 goes on I2C bus 1, never bus 0.** It shares address `0x6B` with
   the board's QMI8658 IMU. And at 100 kHz: that is its maximum.
-- **`air.c`, `history.c` and `ui.c` cannot include anything from ESP-IDF.** That
-  is what lets the simulator compile the same UI and the same logic. If
-  something in the UI needs the platform (brightness, time), it comes in as a
-  callback or a parameter, not with an `#include "esp_*.h"`.
+- **`air.c`, `history.c`, `ui.c` and `oled_care.c` cannot include anything from
+  ESP-IDF.** That is what lets the simulator compile the same UI and the same
+  logic. If something in the UI needs the platform (brightness, time), it comes
+  in as a callback or a parameter, not with an `#include "esp_*.h"`.
+  `oled_care.c` cannot include LVGL either: it is the AMOLED care policy
+  (pixel shift + brightness), and it is compiled unchanged by the host tests.
 - **The display is initialized BEFORE bringing up WiFi** (`app_main`). The DMA
   buffers need contiguous internal RAM and TLS needs it too; if WiFi goes
   first, it takes it.
@@ -31,6 +33,39 @@ touch, PMU, RTC or audio**, and add to it whatever you learn.
   `air_metric_unit_ha`).
 - **No writing to NVS from the UI loop**: it freezes both cores for ~1 s.
   `settings_save()` is only called from the web server.
+- **The panel's power state belongs to `ui.c`, and nobody writes the panel
+  around it.** `display_set_brightness()` with a non-zero level silently leaves
+  Sleep IN — it is the wake path in the driver — so a caller that writes the
+  brightness while the state is SLEEP leaves the screen lit at full brightness,
+  with the state machine believing it is asleep and no code path that re-sends
+  the command. The web panel goes through the UI for that reason.
+- **The web server runs on its own task and LVGL is not thread-safe, so it
+  never calls into the UI directly.** It *requests*
+  (`ui_request_brightness()`, `ui_request_care_config()`) and the 1 Hz UI tick
+  applies the request in the LVGL task; that is why a slider can take up to a
+  second to show. Only `ui_tick_1s()` and the code it calls may touch
+  `s_cfg`, the care policy or any `lv_*` object from outside the LVGL task.
+- **The idle clock is `s_user_ms` (`ui.c`), written only by real user
+  activity**: a pressed touch sample, a page change, a brightness request, USB
+  connected. Never by samples, charts, status text, MQTT, the RTC or redraws.
+  LVGL's own `last_activity_time` cannot be moved by any of those either
+  (only `lv_display_trigger_activity()` and a pressed pointer sample write it),
+  but keeping the two separate is what makes the power log trustworthy.
+- **Every visible widget lives inside `s_root`, the one translation
+  container** (`ui.c`, created with `plain()` so the theme's card padding
+  cannot displace aligned children). AMOLED care moves `s_root` by up to 2 px;
+  anything parented to `lv_screen_active()` directly would stay put, and
+  anything parented outside it would also fall outside the hit-testing that
+  moves with the container. The screens draw their background on the screen
+  (opaque black), which is what the vacated strip shows.
+- **`display.c` remains the only writer of panel commands.** AMOLED care never
+  sends a CO5300 command: it returns a decision (offset, brightness) and `ui.c`
+  is the only applier, through the same two callbacks the rest of the UI uses.
+  There is one panel power path, not two.
+- **`night_brightness` in `settings_t` is dead except for migration.** The
+  DIMMED level is `dim_brightness_percent` (1..100 % of `brightness`); the old
+  absolute value is only read once, when a blob without care fields is loaded,
+  to derive the percentage. Do not add a second control for it.
 
 ## Things about the round panel that have already been paid for
 
@@ -64,6 +99,12 @@ touch, PMU, RTC or audio**, and add to it whatever you learn.
   traffic light painted whole, with an indicator as thick as the track; the
   measurement ones have an indicator 8 px thinner, because at the same
   thickness a small value draws a detached blob that looks like a render bug.
+- **The pixel shift has ±2 px of room and no more than that is used.** The
+  tightest content is the 430 px chart (18 px of margin per side), so a 2 px
+  translation never clips it; the round bezel is a separate matter, the glass
+  cuts the corners anyway. The shift is a single `lv_obj_set_pos()` on
+  `s_root`, which is why the geometry is measured, not assumed: the simulator
+  checks it with `--border-check` on every page and every offset.
 - `lv_chart` works with integers. For metrics with decimals (temperature, PM)
   you have to **scale ×10** before feeding them in, or the curve comes out
   stepped (`chart_refresh`).
@@ -95,6 +136,19 @@ cd sim && cmake --build build -j && ./build/sen66_sim --scenario bad
 
 The simulator needs `idf.py build` to have been run once beforehand, so the
 component manager leaves LVGL in `managed_components/`.
+
+Host tests for the pure logic (`oled_care.c` today). No board, no ESP-IDF and
+no LVGL:
+
+```bash
+make test                               # or: ctest --test-dir tests/build
+```
+
+Simulator flags that exist for AMOLED care: `--shift-interval SEC` (override
+the 300 s profile so the shifted layouts are reachable in seconds),
+`--border-check` (fail if a capture reaches the display edge, i.e. if the shift
+pushed content out) and `--idle-log`, whose `[idle]` lines carry
+`shift=+X,+Y shifts=N`.
 
 Firmware:
 
@@ -171,6 +225,42 @@ firmware 4.1) working on GPIO17/18. What was learned:
    the doubt that the text does not fully remove.
 
 ## Done, in case it is being looked for
+
+- **AMOLED care, "Balanced" profile (2026-12-24)**. `oled_care.c` is pure
+  policy: eight positions 2 px apart in a fixed sequence, 300 s apart by
+  default; DIMMED is a percentage of the configured brightness (25 % by
+  default, the configured value stays the ceiling and 100 % means "no dim");
+  SLEEP parks the UI back at (0,0) and a wake starts a fresh interval, so the
+  time spent asleep never queues a burst of shifts. A shift is **not** user
+  activity: it does not move `s_user_ms`. The `care` block in `/api/state` and
+  the `Power:` log lines are exposure **estimates** from the time in each state
+  and the shift count — nothing in the project measures luminance, panel current
+  or pixel degradation, and **no saving has been measured on hardware**.
+  Verified: 8 000+ host assertions (`make test`), the eight offsets on all six
+  pages in the simulator (exact 2 px translation, `--border-check` all clean)
+  and the whole UI byte-identical to the previous frame while the offset is
+  (0,0). **Still needs hardware**: that the emitted brightness still lands
+  right on the real panel in every state, that a 2 px nudge is invisible at the
+  300 s cadence, and the actual consumption of the DIMMED state (which was
+  never measured either).
+- **The dim transition is not faded on purpose** (2026-12-24). The only
+  periodic hook the UI has is the 1 Hz power timer, so a fade would be one or
+  two visible steps; a faster timer was ruled out because it would be a new
+  invalidation source and a new task, both explicitly out of scope. The
+  brightness command is sent only when the effective value changes, so an idle
+  panel does not get one per second.
+
+- **"The screen no longer sleeps" (2026-12-24)** was not the rendering work.
+  Nothing in the draw path can move either inactivity clock: LVGL's
+  `last_activity_time` is written only by `lv_display_trigger_activity()` and by
+  a pressed pointer sample, and the state machine now keeps its own
+  `s_user_ms`. The two real defects were elsewhere: the web panel's brightness
+  went straight to `display_set_brightness()`, which leaves panel sleep behind
+  the state machine's back (SLEEP state, panel lit, and nothing left to turn it
+  off), and `screen_timeout_s` defaults to **0 = Never**, so on external power
+  the panel is deliberately never touched until the timeout is set in the web
+  panel. The power log now says which of the two it is; see `power_state_log()`
+  in `app_main.c`.
 
 - **Fan cleaning and touch read (1.7.3)**, PRs 3 and 4 by sellwanger. `0x5607`
   **requires the sensor to be stopped** (SEN6x datasheet 1.0, 4.8.23): while

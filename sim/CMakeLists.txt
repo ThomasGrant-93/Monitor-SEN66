@@ -35,6 +35,7 @@ add_executable(sen66_sim
         ${REPO_ROOT}/main/air.c
         ${REPO_ROOT}/main/history.c
         ${REPO_ROOT}/main/ui.c
+        ${REPO_ROOT}/main/oled_care.c
         ${REPO_ROOT}/main/i18n.c
         ${REPO_ROOT}/main/fonts/fonts.c
         ${REPO_ROOT}/main/fonts/font_de_14.c

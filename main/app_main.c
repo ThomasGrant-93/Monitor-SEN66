@@ -987,6 +987,92 @@ static void status_message(char *buffer, size_t length) {
     }
 }
 
+// -----------------------------------------------------------------------------
+// Power-state log
+//
+// The panel state machine lives in ui.c, which cannot log: it includes nothing
+// from ESP-IDF. This side asks for the state once per second and writes a line
+// only when something changed, plus one a minute while the panel is not at
+// full power. Two lines a minute are enough to answer "why is the screen still
+// on": the state, the reason for the last transition, how long the panel has
+// been idle, the configured timeout, the power source, whether the sleep
+// command was actually sent, and what woke it up last.
+// -----------------------------------------------------------------------------
+
+static const char *power_state_name(uint8_t state) {
+    switch (state) {
+        case UI_PWR_DIMMED: return "dimmed";
+        case UI_PWR_SLEEP:  return "sleep";
+        default:            return "active";
+    }
+}
+
+static const char *power_reason_name(uint8_t reason) {
+    switch (reason) {
+        case UI_REASON_TIMEOUT:     return "screen timeout";
+        case UI_REASON_DIM_TIMEOUT: return "dim timeout";
+        case UI_REASON_BATTERY:     return "battery";
+        default:                    return "none";
+    }
+}
+
+static const char *power_wake_name(uint8_t wake) {
+    switch (wake) {
+        case UI_WAKE_TOUCH:      return "touch";
+        case UI_WAKE_USB:        return "usb";
+        case UI_WAKE_BRIGHTNESS: return "brightness";
+        case UI_WAKE_EXPLICIT:   return "explicit";
+        default:                 return "none";
+    }
+}
+
+static void power_state_log(void) {
+    // 0xFF is not a power state: it forces the first line.
+    static uint8_t last_state = 0xFF;
+    static int64_t last_log_us = 0;
+    static uint32_t last_shifts = 0;
+
+    ui_power_debug_t power;
+    ui_power_debug(&power);
+
+    oled_care_stats_t care;
+    ui_care_debug(&care);
+
+    const int64_t now_us = esp_timer_get_time();
+
+    const bool changed = (power.state != last_state);
+    const bool shifted = (care.shifts != last_shifts);
+    const bool heartbeat = (!changed && !shifted &&
+                            power.state != UI_PWR_ACTIVE &&
+                            (now_us - last_log_us) >= 60LL * 1000000LL);
+
+    if (!changed && !shifted && !heartbeat) {
+        return;
+    }
+
+    last_state = power.state;
+    last_shifts = care.shifts;
+    last_log_us = now_us;
+
+    ESP_LOGI(TAG,
+             "Power: %s (reason=%s, wake=%s, idle=%us, timeout=%us, %s, "
+             "brightness=%u, dim=%u%%, care=%s, shift=%+d,%+d, shifts=%u, "
+             "panel sleep sent=%d)",
+             power_state_name(power.state),
+             power_reason_name(power.reason),
+             power_wake_name(power.wake),
+             (unsigned) power.idle_s,
+             (unsigned) power.timeout_s,
+             power.on_battery ? "battery" : "external",
+             (unsigned) power.brightness,
+             (unsigned) power.dim_percent,
+             power.care_enabled ? "on" : "off",
+             (int) care.offset.x,
+             (int) care.offset.y,
+             (unsigned) care.shifts,
+             power.panel_sleep_issued ? 1 : 0);
+}
+
 static void ui_timer_cb(lv_timer_t *timer) {
     (void) timer;
 
@@ -1032,6 +1118,8 @@ static void ui_timer_cb(lv_timer_t *timer) {
                   charging);
     ui_set_on_battery(state.on_battery);
     ui_tick_1s();
+
+    power_state_log();
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1145,8 +1233,10 @@ void app_main(void) {
         .pages_mask = cfg.pages_mask,
         .chart_span_min = cfg.chart_span_min,
         .brightness = cfg.brightness,
-        .night_brightness = cfg.night_brightness,
         .screen_timeout_s = cfg.screen_timeout_s,
+        .dim_brightness_percent = cfg.dim_brightness_percent,
+        .care_enabled = cfg.oled_care_enabled,
+        .care_shift_interval_s = cfg.pixel_shift_interval_s,
     };
 
     lvgl_port_lock(0);
@@ -1155,6 +1245,16 @@ void app_main(void) {
         ESP_LOGE(TAG, "Unable to create UI timer");
     }
     lvgl_port_unlock();
+
+    // One line at boot so a log is enough to know which AMOLED care profile is
+    // running. The counters are in /api/state; nothing here repeats.
+    ESP_LOGI(TAG,
+             "AMOLED care: %s, pixel shift every %us, dim to %u%% of brightness "
+             "(brightness=%u)",
+             cfg.oled_care_enabled ? "on" : "off",
+             (unsigned) cfg.pixel_shift_interval_s,
+             (unsigned) cfg.dim_brightness_percent,
+             (unsigned) cfg.brightness);
 
     ESP_ERROR_CHECK(net_init());
     ESP_ERROR_CHECK(net_start());

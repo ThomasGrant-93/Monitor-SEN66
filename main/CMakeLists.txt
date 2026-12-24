@@ -19,6 +19,7 @@ idf_component_register(
         "fonts/font_ru_28.c"
         "fonts/font_ru_48.c"
         "net.c"
+        "oled_care.c"
         "pmu_axp2101.c"
         "sound.c"
         "rtc_pcf85063.c"
