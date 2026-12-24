@@ -18,12 +18,18 @@ touch, PMU, RTC or audio**, and add to it whatever you learn.
   GPIO13 is `LCD_TE` and GPIO21 is `QMI_INT2`: they look free and they are not.
 - **The SEN66 goes on I2C bus 1, never bus 0.** It shares address `0x6B` with
   the board's QMI8658 IMU. And at 100 kHz: that is its maximum.
-- **`air.c`, `history.c`, `ui.c` and `oled_care.c` cannot include anything from
-  ESP-IDF.** That is what lets the simulator compile the same UI and the same
-  logic. If something in the UI needs the platform (brightness, time), it comes
-  in as a callback or a parameter, not with an `#include "esp_*.h"`.
-  `oled_care.c` cannot include LVGL either: it is the AMOLED care policy
-  (pixel shift + brightness), and it is compiled unchanged by the host tests.
+- **`air.c`, `history.c`, `ui.c`, `oled_care.c`, `fw_meta.c`, `ota_state.c`,
+  `boot_policy.c`, `cfg_compat.c`, `diag_report.c` and `diag_events.c` cannot
+  include anything from ESP-IDF.**
+  That is what lets the simulator compile the same UI and the same logic, and
+  what lets `tests/` exercise the update policy with no board. If something in
+  the UI needs the platform (brightness, time), it comes in as a callback or a
+  parameter, not with an `#include "esp_*.h"`. `oled_care.c` cannot include LVGL
+  either: it is the AMOLED care policy (pixel shift + brightness), and it is
+  compiled unchanged by the host tests. The diagnostics model is split the same
+  way: `diag_report.c` (the snapshot and its JSON formatters) and
+  `diag_events.c` (the bounded event ring) are pure, and only `diag.c`
+  (`esp_*`/hardware) may not be included by them.
 - **The display is initialized BEFORE bringing up WiFi** (`app_main`). The DMA
   buffers need contiguous internal RAM and TLS needs it too; if WiFi goes
   first, it takes it.
@@ -33,6 +39,17 @@ touch, PMU, RTC or audio**, and add to it whatever you learn.
   `air_metric_unit_ha`).
 - **No writing to NVS from the UI loop**: it freezes both cores for ~1 s.
   `settings_save()` is only called from the web server.
+- **Diagnostics never mutate anything and never hold the whole bundle.** Every
+  `diag_collect()` call only reads state other modules already publish
+  (`ui_idle_debug()`, `ui_care_debug()`, `sen66_read_status()`, `fw_ota_status()`,
+  `heap_caps_*`); the event ring is guarded by one `portMUX` in `diag.c` and is
+  copied out before formatting. The support bundle is streamed chunk by chunk —
+  each section rendered into one small buffer, `httpd_resp_send_chunk()` after
+  it — because buffering a whole file in the ~40 KB of free internal RAM is not
+  an option. Nothing in the diagnostics path writes NVS, clears a counter,
+  restarts a subsystem or sends a panel command. There is deliberately **no
+  field for a password anywhere in the model**: the manifest names the excluded
+  things, and `update_auth` reports only whether a panel password is set.
 - **The panel's power state belongs to `ui.c`, and nobody writes the panel
   around it.** `display_set_brightness()` with a non-zero level silently leaves
   Sleep IN — it is the wake path in the driver — so a caller that writes the
@@ -66,6 +83,46 @@ touch, PMU, RTC or audio**, and add to it whatever you learn.
   DIMMED level is `dim_brightness_percent` (1..100 % of `brightness`); the old
   absolute value is only read once, when a blob without care fields is loaded,
   to derive the percentage. Do not add a second control for it.
+
+- **The version string is written once, in `main/version.h`.** The top-level
+  `CMakeLists.txt` parses `APP_VERSION` into `PROJECT_VER` (so it lands in the
+  image descriptor), and `fw_meta.h` re-exports it as `FW_VERSION`. The boot
+  log, `/api/firmware`, the OTA check and the release manifest all read one of
+  those two, never a literal. `CFG_VERSION` (`settings.c`) must equal
+  `FW_CONFIG_SCHEMA` (`fw_meta.h`): a `_Static_assert` in `settings.c` breaks
+  the build if they drift.
+- **The OTA path writes only the partition it is NOT running from**, and
+  `fw_ota.c` is the only module that calls `esp_ota_*`. The image is validated
+  (structure, chip, project, version, size) BEFORE `esp_ota_begin()`, so an
+  invalid file never erases a slot.
+- **`fw_ota_receive()` never reboots and never marks an image valid.** It
+  returns `ESP_OK` only after `esp_ota_end()` verified the written bytes and
+  `esp_ota_set_boot_partition()` moved the selection; the reboot is a separate
+  call. Boot confirmation and rollback live in `fw_boot.c` and are the only
+  thing that calls `esp_ota_mark_app_valid_cancel_rollback()`.
+- **What confirms a new image is listed in `boot_policy.h`, not here.** NVS,
+  settings, display, UI, the UI tick and the local services are mandatory;
+  SEN66, MQTT, Wi-Fi, RTC, PMU, audio and microphone are NOT and must never be
+  able to send a working firmware back. A firmware that reports its own startup
+  through `fw_boot_note()` is the contract: if a new mandatory step appears it
+  has to be added to the enum AND to the test that checks the split.
+- **The upload does not run on the HTTP server task.** `webcfg.c` copies the
+  request with `httpd_req_async_handler_begin()` and streams it from a small
+  task, which is what keeps `/api/state`, the status endpoint and the cancel
+  reachable during a 2 MB transfer (httpd has a single task and would otherwise
+  be blocked for the whole upload). Anything that reintroduces a synchronous
+  upload handler breaks the progress, the cancel and the panel at once.
+- **Integrity is not authenticity.** Secure Boot and flash encryption are OFF,
+  deliberately (one-way eFuse decision), and nothing in the code may claim to
+  have verified who built an image. The SHA-256 that `esp_ota_end()` checks and
+  the one in `tools/release.sh`'s manifest detect corruption; they carry no
+  identity. Do not add a "verified publisher" string to the UI.
+- **The panel password is opt-in and, when unset, changes nothing.** It is
+  stored in its own NVS key (`otapw`), never in the settings blob: a longer blob
+  would be rejected by an older firmware after a rollback, which would silently
+  lose every setting. When it is set, every POST endpoint requires the
+  `X-OTA-Token` header; never a query parameter, so it cannot end up in a URL,
+  a log or a browser history.
 
 ## Things about the round panel that have already been paid for
 
@@ -125,6 +182,44 @@ touch, PMU, RTC or audio**, and add to it whatever you learn.
   not exist (black = pixel off), so sleeping really does save; the exact
   consumption of `DISPON+SLPIN` **is not measured**.
 
+## Firmware lifecycle: the traps that cost time
+
+- **Enabling rollback is a bootloader change.** `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`
+  in `sdkconfig.defaults` only takes effect after a full `idf.py flash`, and
+  `sdkconfig.defaults` alone does not: `sdkconfig` wins over the defaults for an
+  option it already has. If the option has to be (re)applied, delete `sdkconfig`
+  (it is generated and gitignored) and reconfigure — `idf.py reconfigure` will
+  not pick the default up on its own. The merged installer image has to be
+  rebuilt at the same time (`make release`).
+- **The flash mode is compared only when both sides declare one.** The built
+  image carries `spi_flash_mode=1`; a candidate whose descriptor says `0` means
+  "not declared" and must not be rejected, which is what `fw_image_accept()`
+  does. Do not "tighten" that into an unconditional compare: it starts
+  rejecting images that IDF itself accepts.
+- **The app descriptor lives inside the first segment**, at offset 0x20 of the
+  image (`FW_APP_DESC_OFFSET`), not after the segment table. A hand-built test
+  image has to write the segment data first and the descriptor on top of it, or
+  the descriptor is overwritten by the `0xAA` fill. That cost a test run.
+- **`esp_ota_begin()` erases the target slot while the client waits**, which
+  takes seconds for 4 MB. The read callback retries a socket timeout a bounded
+  number of times for that reason; without the retry the first upload after a
+  long-idle connection is reported as a disconnect.
+- **The httpd task is single and cannot be blocked**, so the upload is an async
+  handler plus its own task. A synchronous `httpd_req_recv()` loop in a handler
+  makes `/api/firmware/update/status` and the cancel unreachable for the whole
+  transfer — the cancel can never arrive, because nobody is listening.
+- **`esp_ota_mark_app_invalid_rollback_and_reboot()` does not return** when it
+  succeeds. The code after it is for the case where the rollback itself failed,
+  and it has to leave the image pending rather than pretending it worked.
+- **A rollback is detected from the diagnostics, not from the bootloader.** The
+  record (NVS key `diag`) remembers which slot booted and whether it was
+  pending; a boot on the other slot after a pending boot is a rollback. The
+  bootloader only exposes "there is an invalid partition", not the story.
+- **The `diag` record is written once per boot, once per finished update and
+  once per confirmation.** Never per progress tick: NVS writes freeze both cores
+  and a 2 MB image has ~500 chunks. Progress is read from RAM through the status
+  endpoint instead.
+
 ## Workflow
 
 Iterate the UI in the simulator, not by flashing:
@@ -137,12 +232,19 @@ cd sim && cmake --build build -j && ./build/sen66_sim --scenario bad
 The simulator needs `idf.py build` to have been run once beforehand, so the
 component manager leaves LVGL in `managed_components/`.
 
-Host tests for the pure logic (`oled_care.c` today). No board, no ESP-IDF and
-no LVGL:
+Host tests for the pure logic. No board, no ESP-IDF and no LVGL:
 
 ```bash
 make test                               # or: ctest --test-dir tests/build
 ```
+
+Six binaries today: `oled_care` (AMOLED care policy), `fw_meta` (identity,
+image parsing and the acceptance policy), `ota_state` (the update state
+machine), `boot_policy` (what confirms an image), `cfg_compat` (which saved
+settings blob may be loaded) and `diag` (the snapshot formatters and the
+bounded event ring). A module that is pure has to be in both
+`tests/CMakeLists.txt` and `sim/CMakeLists.txt`: the simulator compiles the same
+sources, which is what keeps them free of ESP-IDF.
 
 Simulator flags that exist for AMOLED care: `--shift-interval SEC` (override
 the 300 s profile so the shifted layouts are reachable in seconds),
@@ -157,6 +259,13 @@ source ~/esp/esp-idf/export.sh && idf.py build
 idf.py -p /dev/cu.usbmodem1101 flash monitor
 ```
 
+Release artifacts (application image, merged installer image, manifest and
+SHA-256, all under `dist/`, which is gitignored):
+
+```bash
+make release
+```
+
 ### Publishing to the web installer
 
 GitHub Pages' `flash.html` is what installs it for people who do not compile. **There is no CI**: the repo has no
@@ -166,12 +275,14 @@ itself. Everything lives on the `gh-pages` branch and is uploaded by hand:
 1. Merge to `main` and **bump `APP_VERSION` in `main/version.h`**. The
    installer serves whatever version `firmware/manifest.json` says; if it is
    not touched, the web offers different bytes under the same number.
-2. **The installer binary is NOT the OTA one.** The manifest declares a single
-   part at `"offset": 0`, i.e. a merged image (bootloader + partition table +
-   app). `build/monitor_sen66.bin` is only the app: published at offset 0 it
-   gives a device that does not boot. You need `idf.py merge-bin`.
-3. Commit on `gh-pages`: the new `.bin` in `firmware/` and `manifest.json` with
-   `version` and `path` updated.
+2. **The installer binary is NOT the OTA one.** `make release` writes both:
+   `airring-<version>.bin` is the application image the panel uploads, and
+   `airring-<version>-full.bin` is the merged one (bootloader + partition table
+   + otadata + application) the installer publishes at `"offset": 0`. Using the
+   app-only image there gives a device that does not boot. The manifest records
+   which is which, with the size and SHA-256 of each.
+3. Commit on `gh-pages`: the new `-full.bin` in `firmware/` and
+   `manifest.json` with `version` and `path` updated.
 4. **The captures in `img/` also go stale.** They are the UI pages, and
    `index.html` states by hand how many there are ("Five pages", "nine
    metrics"). They are regenerated with the simulator, which produces them at
@@ -213,7 +324,15 @@ firmware 4.1) working on GPIO17/18. What was learned:
 
 - **The web panel is passwordless on purpose.** Trusted home network, and in
   exchange updating over OTA is trivial. It is noted in the README so that it
-  is a decision and not an oversight.
+  is a decision and not an oversight. **An optional panel password** exists
+  (Firmware card, NVS key `otapw`): unset it changes nothing at all, set it and
+  every POST endpoint requires `X-OTA-Token`. It is the answer to "the LAN is
+  not a trusted network", and it is deliberately not a signature.
+- **Rollback is enabled and the bootloader was reflashed for it.** Secure Boot
+  and flash encryption stay off: enabling either is a one-way eFuse decision
+  and this device is meant to be reflashable by its owner. The consequence,
+  stated in the README and not hidden: firmware is integrity-checked, never
+  authenticated.
 - **The fan is NOT cycled on battery.** It would be the biggest saving, but
   stopped it measures nothing (see the comment in `app_main.c`). Runtime
   measured with everything running: ~5 h with a 1000 mAh cell.
@@ -223,9 +342,67 @@ firmware 4.1) working on GPIO17/18. What was learned:
 1. Wiring photos in the MakerWorld listing. The text is already pasted (2026-08-22); a photo of the wired header is
    still missing, which removes
    the doubt that the text does not fully remove.
+2. **The update path on real hardware.** Everything about it is host-tested or
+   reasoned from the IDF sources; nothing about it has been measured on the
+   panel. What has to be done the first time, on a device that can be recovered
+   by cable if it goes wrong:
+   - a successful OTA: upload, reboot, and `/api/firmware` reporting the new
+     version as confirmed (the bootloader accepted it, so it really was marked
+     valid);
+   - a deliberately broken image (one that boots but never reports the UI tick,
+     e.g. a build with the timer removed) and that the device comes back on the
+     previous version with `rollbacks` incremented;
+   - an upload cut in the middle, and that the running firmware and the settings
+     are untouched;
+   - how long the confirmation window actually needs on this board
+     (`BOOT_CONFIRM_DEADLINE_MS` is 20 s; the UI tick reports at 1 s, so the
+     margin has never been measured);
+   - whether the 4 MB erase inside `esp_ota_begin()` visibly stalls the LVGL
+     task (the flash driver yields for 20 ms during an erase, which should be
+     enough, but it has not been watched);
+   - the optional password: set, change something, and confirm a request without
+     the header is refused with 401 and the readings still load.
+3. **The diagnostics on real hardware.** The role of each subsystem is
+   host-tested, but the values have only been reasoned about. On the panel:
+   check that a device with no SEN66 connected still reports `ok`/`degraded`
+   with that one subsystem `unavailable`; that pulling the network leaves the
+   local panel usable and the Wi-Fi subsystem `degraded` rather than the whole
+   device `error`; that `/api/diagnostics/support` downloads as
+   `airring-support-<version>-<timestamp>.txt` and greps clean for anything
+   secret; and that a bundle taken during an OTA upload does not disturb the
+   transfer. The bundle's own `excluded` list is the checklist.
 
 ## Done, in case it is being looked for
 
+- **Device diagnostics and the support bundle (2026-12-24)**. A pure snapshot
+  model and formatters (`diag_report.c`) plus a bounded 16-entry event ring
+  (`diag_events.c`), the platform collector that fills the snapshot from the
+  accessors other modules already publish (`diag.c`), seven read-only routes
+  (`/api/diagnostics`, `/system`, `/subsystems`, `/firmware`, `/display`,
+  `/events`, `/support`), a streamed plain-text support bundle, and a
+  Diagnostics card in the web panel with its own **Download support bundle**
+  button. Subsystem health is computed per component and never derived from one
+  another; only the display is mandatory for the overall status. The event ring
+  is RAM-only (no NVS) and the bundle is never held whole in RAM. Covered by
+  host tests (`tests/test_diag.c`, the sixth binary) plus the simulator.
+  **Not measured on hardware**: the values a real device reports (heap, PSRAM,
+  reset reason, per-subsystem state) and the bundle over a real connection.
+- **Firmware lifecycle: metadata, validation, OTA, boot validation, rollback
+  (2026-12-24)**. One authoritative identity (`main/version.h` →
+  `PROJECT_VER` → `FW_VERSION`), a pure image/metadata validator
+  (`fw_meta.c`), an OTA engine that only ever writes the inactive slot
+  (`fw_ota.c`), a pure lifecycle state machine (`ota_state.c`), boot
+  confirmation with automatic rollback (`fw_boot.c` + `boot_policy.c`), a
+  rollback-safe settings policy (`cfg_compat.c`), the diagnostics record
+  (`fw_diag.c`), the optional panel password (`fw_auth.c`), the web endpoints
+  and the upload UI (`webcfg.c`) and the release tool (`tools/release.sh`).
+  Everything that can be pure is pure and host-tested (six test binaries, see
+  Workflow); everything that touches flash is reasoned from the IDF sources and
+  **not yet measured on the panel** — the pending list above says exactly what
+  to check first. No partitions were changed: the table already had two 4 MB
+  slots and `otadata`. The only bootloader change is
+  `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`, which needs one reflash to take
+  effect.
 - **AMOLED care, "Balanced" profile (2026-12-24)**. `oled_care.c` is pure
   policy: eight positions 2 px apart in a fixed sequence, 300 s apart by
   default; DIMMED is a percentage of the configured brightness (25 % by

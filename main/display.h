@@ -62,3 +62,12 @@ void display_set_brightness(uint8_t level);
  * redraw the whole screen.
  */
 void display_set_sleep(bool sleep);
+
+/**
+ * @brief Whether the touch controller was created successfully.
+ *
+ * Independent of the panel itself: the CST9217 touch driver is created
+ * alongside the CO5300, but a touch that failed to initialize must not mark
+ * the display as broken. A single pointer read, safe from any task.
+ */
+bool display_touch_available(void);

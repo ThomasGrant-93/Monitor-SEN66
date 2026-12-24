@@ -928,6 +928,10 @@ i2c_master_bus_handle_t display_i2c_bus(void) {
     return s_display_ready ? s_i2c_bus : NULL;
 }
 
+bool display_touch_available(void) {
+    return s_display_ready && s_touch_indev != NULL;
+}
+
 // Send a DCS command, with parameters, over the QSPI panel IO.
 //
 // The CO5300 is on QSPI: the command phase is 32 bits wide and the "write

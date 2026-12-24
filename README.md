@@ -116,8 +116,11 @@ idf.py -p /dev/cu.usbmodem1101 flash monitor
 The component manager only downloads LVGL 9, `esp_lvgl_port`,
 `esp_lcd_co5300` and `esp_lcd_touch_cst9217`.
 
-The partition table has **two 4 MB app slots**, so OTA updates from the
-browser work from the very first flash.
+The partition table has **two 4 MB app slots** plus the `otadata` partition, so
+OTA updates from the browser and the automatic rollback described in [Updating
+the firmware](#updating-the-firmware) work from the first flash. Both live in
+the bootloader, so a device that was flashed with an older build needs one
+`idf.py flash` for them to take effect; after that, updates are OTA.
 
 ## First boot
 
@@ -401,11 +404,221 @@ The result (the correction applied, in ppm) shows up in the panel itself.
 
 ### About the panel's security
 
-**The web panel has no password, and that is on purpose.** Anyone on your
-local network can change the settings, reboot it and **upload firmware through
-`/api/ota`**. For a home device on a trusted network it is a reasonable
-trade-off —and it makes updating it trivial—, but it is worth knowing: if your
-WiFi has guests or unreliable gadgets, this is an open door.
+**The web panel has no password by default, and that is on purpose.** Anyone on
+your local network can change the settings, reboot it and **upload firmware**.
+For a home device on a trusted network it is a reasonable trade-off —and it
+makes updating it trivial—, but it is worth knowing: if your WiFi has guests or
+unreliable gadgets, this is an open door.
+
+If you want to close it, the Firmware card has an optional **panel password**.
+While it is unset nothing changes. When it is set, every change (settings,
+reboot, fan cleaning, recalibration, firmware upload) has to send it, and so
+does the settings backup when it is asked to include the passwords; the
+readings stay public. It is a door, not a signature: it does not stop somebody
+who has the device in their hands, and there is no recovery from forgetting
+it — the token is in the device's flash and has to be erased from there.
+
+## Updating the firmware
+
+Open the web panel, scroll to **Firmware**, pick a `.bin` and click **Upload and
+install**. The panel shows the running version, the slot it is in, the spare
+slot, the size the spare slot accepts and, while an update runs, its progress.
+
+**The file to upload is the application image** (`dist/airring-<version>.bin`,
+or `build/monitor_sen66.bin` from your own build), and **not** the `-full` one.
+The `-full` image is for the web installer and for `esptool`: it carries the
+whole flash layout (bootloader, partition table, `otadata` and the application),
+so it does not start with an application descriptor. The panel looks for that
+descriptor before it touches anything, so a `-full` file is **rejected** — and
+the rejection happens before the spare slot is erased or a single byte of it is
+written.
+
+What happens, in order:
+
+1. **Nothing is written until the file is checked.** The upload is refused if
+   the length is missing, if it does not fit in the spare slot, or if the image
+   is not an ESP32-S3 application image from this project with a usable version
+   and its appended SHA-256. A file that fails any of those never erases
+   anything.
+2. **The spare slot is written, never the running one.** The image is streamed
+   directly to flash in 4 KB chunks: it is never held in RAM in one piece.
+3. **The written image is verified** and the device is told to boot from it.
+4. **It restarts into the new image, which is not trusted yet.** The bootloader
+   will only keep it if the firmware confirms itself first.
+
+That last step is what makes a bad update survivable:
+
+- **A newly installed image confirms itself** once the essentials have started:
+  storage, settings, the display, the UI and its first tick, and the local
+  services. That is the whole list, and it has about 20 seconds to happen.
+- **If any of those fails, or if they do not finish in time**, the device goes
+  back to the previous firmware on the next reset. The panel says so: after the
+  reboot it reports whether the new version came up and passed its checks, or
+  whether the previous one is back in charge.
+- **Things that do NOT send a good update back**: a SEN66 that is unplugged or
+  broken, a Home Assistant broker that is down, Wi-Fi that is temporarily
+  unavailable, the speaker or the microphone failing. Those are real problems
+  but they are not reasons to throw away a working firmware.
+- **An upload that is cut off** (browser closed, Wi-Fi drop, laptop sleeps)
+  leaves the device running exactly what it was running. There is a **Cancel
+  update** button for that, and a second upload while one is in progress is
+  refused instead of racing for the same slot.
+- **While a newly installed image is still completing its startup checks, a
+  further upload is refused.** ESP-IDF's rollback mechanism does not allow a
+  second unverified image to be written while the running one has not confirmed
+  itself, and that is deliberate: an image still on probation is not a sound
+  base for another update. Let it finish first — it either confirms itself, or
+  it goes back to the previous firmware (immediately if a check fails, on the
+  next reset if its checks never complete). Only then does a new upload go
+  through. Note that this refusal is reported as `flash_write_failed`, even
+  though no flash write took place.
+
+**Your settings survive an update**, including a rollback. They are stored by
+field with a version, the firmware only ever adds fields to the end, and a
+firmware that cannot read what it finds leaves it alone and runs with its
+defaults in RAM rather than erasing it.
+
+### On integrity, and on what is not verified
+
+The image is checked for **integrity**: that it is a well-formed image for this
+chip and this project, and that the bytes arrived uncorrupted (the build
+appends a SHA-256 to the image and the device recomputes it over what it wrote).
+
+It is **not** checked for **authenticity**. There is no signature and no
+publisher identity anywhere in this: **Secure Boot and flash encryption are
+disabled** in this project, on purpose, because enabling them is a one-way eFuse
+decision. What that means in practice: anyone who can reach the web panel can
+put their own firmware on the device, and the metadata in the image (product,
+version, schema) is what stops an accidental wrong file — not a hostile one.
+
+### Preparing a release
+
+```bash
+make release          # builds, then writes everything to dist/
+```
+
+It produces the application image, the merged installer image, a manifest with
+the identity, sizes and SHA-256 of both, and `SHA256SUMS`. Version, revision and
+build type come from `main/version.h`, git and the build configuration, so the
+manifest and what the device reports cannot disagree. The SHA-256 in the
+manifest is a checksum, not a signature.
+
+## Diagnostics
+
+The web panel ends in a **Diagnostics** card with the whole-device status, a
+row per subsystem and a **Download support bundle** button. Everything it shows
+is read-only: opening the panel, refreshing it or downloading a bundle changes
+nothing on the device — no settings are written, no counters are cleared, no
+subsystem is restarted.
+
+Underneath, the state is exposed over seven endpoints, so a script or a support
+request does not depend on the page:
+
+| Route | What it returns |
+| --- | --- |
+| `GET /api/diagnostics` | One-line summary: status, identity, uptime, memory, boot/OTA state, care state |
+| `GET /api/diagnostics/system` | `device` and `system` objects: identity and the runtime/memory/boot view |
+| `GET /api/diagnostics/subsystems` | The array of per-subsystem health objects |
+| `GET /api/diagnostics/firmware` | Firmware lifecycle: slot, image size, boot check, rollback, last update |
+| `GET /api/diagnostics/display` | Display/touch state and the AMOLED care counters |
+| `GET /api/diagnostics/events` | The recent significant events, oldest first |
+| `GET /api/diagnostics/support` | The downloadable support bundle (see below) |
+
+**Every endpoint is public**, like `/api/state`: a diagnostic snapshot is no
+more sensitive than the readings. The optional panel password still guards
+every state-changing request and is never touched by these routes.
+
+### What a subsystem's state means
+
+Each subsystem reports its own health, and they are computed independently: the
+SEN66 being absent says nothing about Wi-Fi, a dead speaker amplifier says
+nothing about the microphone, and an update says nothing about the sensor.
+
+- `ok` — initialized and working.
+- `degraded` — partly working, or stale (Wi-Fi connecting, a PMU that does not
+  answer).
+- `unavailable` — part of the design, not working here (sensor not connected,
+  panel missing).
+- `disabled` — deliberately off (no broker configured).
+- `unknown` — the firmware does not report this.
+
+The overall status is `ok`, `degraded` or `error`. Only the display is
+mandatory: if it is missing, or the device booted from a panic or a failed boot
+validation, the status is `error`. Anything else — the sensor, Wi-Fi, MQTT, the
+RTC, the PMU, the codec, the microphone — being down makes it `degraded`, not
+`error`, because the device still works as a monitor without it. A rollback is
+reported as `degraded`, not `error`: it recovered the device rather than left it
+broken.
+
+A value the device cannot report is `null`, never a zero dressed up as a
+reading: a clock that was never set, a PSRAM size on a board without PSRAM, a
+failure counter a subsystem does not keep.
+
+### The support bundle
+
+`GET /api/diagnostics/support` returns a **plain-text file**,
+`airring-support-<version>-<timestamp>.txt`, sent with
+`Content-Disposition: attachment`. It is versioned (`bundle_version`, currently
+1) and its sections are marked with `=== name ===`:
+
+```
+=== manifest ===
+=== device ===
+=== system ===
+=== subsystems ===
+=== firmware ===
+=== display ===
+=== events ===
+```
+
+Each section holds one bounded JSON object. The `manifest` says what produced
+the bundle, when, and — inside its own `excluded` list — what was deliberately
+left out.
+
+**Why plain text and not a ZIP**: a ZIP needs a CRC-32 and a central directory,
+which means either holding the whole archive in RAM or writing data descriptors
+plus a deflate implementation. For a file of a few kilobytes on a device with
+about 40 KB of free internal RAM, that is a new compression dependency and a
+whole-file buffer in exchange for nothing. A single text file is human-readable,
+greppable and diff-able, and it can be streamed one section at a time with no
+buffer larger than a single section — which is what the handler does: the
+response is chunked and the whole bundle is never held in memory at once.
+
+**What it never contains**: Wi-Fi passwords, MQTT credentials, the panel
+password or its token, private keys, certificates, full NVS dumps, arbitrary
+config secrets or personal data. There is no field for any of them anywhere in
+the diagnostics model, so a credential cannot arrive by accident; the manifest
+states the exclusions so a reader knows they were a decision. Whether a panel
+password *is set* is reported as a boolean (`update_auth`) — the password
+itself is never read or stored.
+
+Downloading a bundle while an update is in progress is safe and does not
+interfere with it: collection only reads state other modules publish, and the
+upload runs on its own task.
+
+### The event log
+
+A small fixed ring of 16 significant events, **in RAM only** (losing it on a
+reset is the point: it describes the run, not the device's life). Each event is
+a monotonic uptime, a stable code, a category, a severity and an optional
+numeric error. What goes in: subsystem initialization failures, sensor
+communication losses and recoveries, Wi-Fi and MQTT transitions, OTA
+start/success/failure/cancel, and boot validation outcomes (confirmed, failed,
+expired, rollback). What does not: every sample, every successful periodic
+operation, and never a secret — there is no free-text field, so an event can
+only carry tokens this project defines.
+
+### Known limitations
+
+- The task watchdog is reported from the build configuration
+  (`CONFIG_ESP_TASK_WDT_*`); IDF exposes no runtime getter, so the line says
+  which firmware was built, not what the watchdog is doing right now.
+- The AMOLED care numbers are **exposure estimates** from the time spent in
+  each power state; nothing here measures luminance or panel current.
+- The event log is not persisted and each fallback timestamp is uptime, not
+  wall-clock, because the clock may not be set yet.
+- On hardware, the whole path is still unmeasured: see the pending list in
+  `CLAUDE.md`.
 
 ## Sensor tuning
 
@@ -607,16 +820,28 @@ main/
   oled_care.c     AMOLED care policy: pixel shift + brightness (pure logic)
   net.c           WiFi station + portal + SNTP
   ha_mqtt.c       auto-discovery and publishing
-  webcfg.c        web server, JSON API and OTA
+  webcfg.c        web server, JSON API and the update endpoints
   settings.c      persistence in NVS
   rtc_pcf85063.c  RTC (real time with no network)
+
+  version.h       the one place APP_VERSION is written
+  fw_meta.c       identity + image validation (pure)
+  ota_state.c     update lifecycle state machine (pure)
+  boot_policy.c   what a new image must prove to be kept (pure)
+  cfg_compat.c    which saved settings blob may be loaded (pure)
+  fw_ota.c        the flashing: validate, write the spare slot, finalize
+  fw_boot.c       boot validation and rollback confirmation
+  fw_auth.c       the optional panel password
+  fw_diag.c       the update/boot record in NVS
 sim/              SDL2 simulator that reuses air.c, history.c and ui.c
 tests/            host tests (CTest) for the pure logic: make test
+tools/            release.sh (artifacts for the web installer)
 ```
 
-`air.c`, `history.c`, `ui.c` and `oled_care.c` include nothing from ESP-IDF: that
-is what makes it possible to compile them the same way on the PC. `oled_care.c`
-does not include LVGL either, which is why the host tests can run it directly.
+`air.c`, `history.c`, `ui.c`, `oled_care.c` and the four pure firmware modules
+above include nothing from ESP-IDF: that is what makes it possible to compile
+them the same way on the PC and test them without a board. `oled_care.c` does
+not include LVGL either, which is why the host tests can run it directly.
 
 ## Status
 
@@ -626,6 +851,16 @@ the SEN66 is on I2C bus 1 at 100 kHz. **The AMOLED care profile is verified in
 the simulator and by the host tests, not on the panel**: the shift geometry is
 checked automatically, but the wear this is meant to avoid, and the power saved
 by dimming, have not been measured.
+
+**The firmware update path is tested on the host, not on the panel.** What the
+host tests cover is the policy: version ordering, image rejection, the update
+state machine (one session at a time, no reboot before verification), which
+startup failures may send an image back and which may not, and the settings
+compatibility rules. The kinds of update that matter in practice — the erase
+stalling the other core, a Wi-Fi drop in the middle of a 2 MB upload, a real
+rollback after a bad image, and how long the confirmation window actually needs
+— **have not been exercised on hardware yet**. The first OTA on this device is
+the test.
 
 Once the board goes into the case, the `BOARD_LCD_ROTATION` screen rotation
 still has to be adjusted depending on how the USB-C ends up.

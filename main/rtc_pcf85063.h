@@ -48,6 +48,16 @@ esp_err_t rtc_pcf85063_init(i2c_master_bus_handle_t bus);
 esp_err_t rtc_pcf85063_deinit(void);
 
 /**
+ * @brief Whether the RTC is registered and usable.
+ *
+ * A single pointer read: true only after a successful rtc_pcf85063_init()
+ * that has not been undone by deinit() or by a failed configuration. Used by
+ * the diagnostics; a missing RTC is never an error, only an unavailable
+ * subsystem.
+ */
+bool rtc_pcf85063_available(void);
+
+/**
  * @brief Read the current local date and time.
  *
  * The RTC oscillator-stop (OS) flag is checked before returning the time.

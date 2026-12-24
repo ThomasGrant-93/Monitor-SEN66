@@ -1,4 +1,4 @@
-.PHONY: help firmware firmware-configure firmware-clean \
+.PHONY: help firmware firmware-configure firmware-clean release \
         sim sim-configure sim-clean test test-configure test-clean clean
 
 IDF_PY ?= idf.py
@@ -13,6 +13,7 @@ help:
 	@echo "  make firmware           Build ESP32-S3 firmware"
 	@echo "  make firmware-configure Reconfigure ESP-IDF project"
 	@echo "  make firmware-clean     Clean ESP-IDF build"
+	@echo "  make release            Build and write artifacts to dist/"
 	@echo "  make sim                Build SDL2 simulator"
 	@echo "  make sim-configure      Configure simulator"
 	@echo "  make sim-clean          Clean simulator build"
@@ -29,6 +30,12 @@ firmware-configure:
 
 firmware-clean:
 	$(IDF_PY) fullclean
+
+# Release artifacts. Sources are read, never modified: everything this produces
+# goes to dist/, which is gitignored like build/. See tools/release.sh for what
+# each file is and how the web installer consumes it.
+release: firmware
+	bash tools/release.sh
 
 # SDL2 desktop simulator
 sim: sim-configure

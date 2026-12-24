@@ -33,9 +33,15 @@ target_link_libraries(lvgl PUBLIC SDL2::SDL2)
 add_executable(sen66_sim
         main.c
         ${REPO_ROOT}/main/air.c
+        ${REPO_ROOT}/main/boot_policy.c
+        ${REPO_ROOT}/main/cfg_compat.c
+        ${REPO_ROOT}/main/diag_events.c
+        ${REPO_ROOT}/main/diag_report.c
+        ${REPO_ROOT}/main/fw_meta.c
         ${REPO_ROOT}/main/history.c
-        ${REPO_ROOT}/main/ui.c
         ${REPO_ROOT}/main/oled_care.c
+        ${REPO_ROOT}/main/ota_state.c
+        ${REPO_ROOT}/main/ui.c
         ${REPO_ROOT}/main/i18n.c
         ${REPO_ROOT}/main/fonts/fonts.c
         ${REPO_ROOT}/main/fonts/font_de_14.c

@@ -1,4 +1,5 @@
 build/
+dist/
 .idea/
 sdkconfig
 sdkconfig.old

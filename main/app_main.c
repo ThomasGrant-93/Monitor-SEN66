@@ -30,7 +30,14 @@
 #include "freertos/task.h"
 
 #include "air.h"
+#include "boot_policy.h"
+#include "diag.h"
 #include "display.h"
+#include "fw_auth.h"
+#include "fw_boot.h"
+#include "fw_diag.h"
+#include "fw_meta.h"
+#include "fw_ota.h"
 #include "ha_mqtt.h"
 #include "history.h"
 #include "i18n.h"
@@ -895,8 +902,22 @@ static void sensor_task(void *arg) {
 
         if ((!state.sensor_ok || stalled) && now_us >= next_retry_us) {
             next_retry_us = now_us + (int64_t) SENSOR_RETRY_S * 1000000LL;
+
+            // A stall is a loss too: the sensor stopped delivering while its
+            // handle was still open. `was_usable` folds that in, so the pair of
+            // events below is one loss and one recovery, never one per retry.
+            const bool was_usable = state.sensor_ok && !stalled;
+
+            if (stalled) {
+                diag_record(DIAG_CODE_SENSOR_LOST, DIAG_SEV_ERROR, false, 0);
+            }
+
             sensor_recover();
             state_snapshot(&state);
+
+            if (!was_usable && state.sensor_ok) {
+                diag_record(DIAG_CODE_SENSOR_FOUND, DIAG_SEV_INFO, false, 0);
+            }
         }
 
         // Sensor freshness only gates the sensor's own maintenance work (VOC
@@ -1110,16 +1131,77 @@ static void ui_timer_cb(lv_timer_t *timer) {
     }
 
     ui_set_ip(ip);
-    ui_set_status(time_string,
-                  net_state() == NET_CONNECTED,
-                  ha_mqtt_connected(),
-                  message,
-                  battery_percent,
+
+    // One event per transition, not one per second. The LVGL tick is the only
+    // place that already polls both, so it is where the change is noticed;
+    // diag_record() is a short critical section and a fixed-size copy, which is
+    // all the LVGL task should be doing here. A value that has not been seen
+    // before records nothing: the initial state is not a transition, and an
+    // unconfigured broker must not log an event on every boot.
+    static bool net_known;
+    static net_state_t net_last;
+    static bool mqtt_known;
+    static bool mqtt_last;
+
+    const net_state_t ns = net_state();
+    const bool mq = ha_mqtt_connected();
+
+    if (net_known && ns != net_last) {
+        if (ns == NET_CONNECTED) {
+            diag_record(DIAG_CODE_NET_UP, DIAG_SEV_INFO, false, 0);
+        } else if (ns == NET_PORTAL) {
+            diag_record(DIAG_CODE_NET_PORTAL, DIAG_SEV_WARNING, false, 0);
+        } else {
+            diag_record(DIAG_CODE_NET_DOWN, DIAG_SEV_WARNING, false, 0);
+        }
+    }
+
+    if (mqtt_known && mq != mqtt_last) {
+        diag_record(mq ? DIAG_CODE_MQTT_UP : DIAG_CODE_MQTT_DOWN,
+                    mq ? DIAG_SEV_INFO : DIAG_SEV_ERROR, false, 0);
+    }
+
+    net_known = true;
+    net_last = ns;
+    mqtt_known = true;
+    mqtt_last = mq;
+
+    ui_set_status(time_string, ns == NET_CONNECTED, mq, message, battery_percent,
                   charging);
     ui_set_on_battery(state.on_battery);
     ui_tick_1s();
 
     power_state_log();
+
+    // The UI is not merely built, it is running. This is the last mandatory
+    // check of a pending image, and it is reported from the LVGL task: marking
+    // the image valid writes NVS and otadata, so it happens in the confirmation
+    // task instead (see boot_confirm_task).
+    fw_boot_note(BOOT_COMPONENT_UI_TICK, true);
+}
+
+// Confirms (or abandons) a freshly installed image. Created by app_main only
+// when the running image is in PENDING_VERIFY.
+//
+// Why a task: fw_boot_conclude() writes NVS and otadata, and the LVGL task must
+// not be the one doing that (the same rule that keeps settings_save() out of
+// the UI). It polls until the verdict stops being "still starting up", which is
+// bounded by BOOT_CONFIRM_DEADLINE_MS.
+static void boot_confirm_task(void *arg) {
+    (void) arg;
+
+    for (;;) {
+        const boot_verdict_t verdict = fw_boot_verdict();
+
+        if (verdict != BOOT_VERDICT_WAIT) {
+            fw_boot_conclude();
+            break;
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+
+    vTaskDelete(NULL);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1127,7 +1209,23 @@ static void ui_timer_cb(lv_timer_t *timer) {
 /* -------------------------------------------------------------------------- */
 
 void app_main(void) {
-    ESP_LOGI(TAG, "%s v%s", APP_NAME, APP_VERSION);
+    // Boot validation first. It initializes NVS (idempotent, and it does not
+    // erase on error, matching the settings policy), reads the update
+    // diagnostics and works out whether THIS image still has to confirm itself
+    // before the bootloader will stop treating a reset as a failure.
+    fw_boot_begin();
+
+    // Reads the running image back from its partition, so a candidate is always
+    // compared against what is actually on the device rather than a constant.
+    ESP_ERROR_CHECK(fw_ota_init());
+
+    // The event log starts here, after fw_boot_begin() has worked out whether
+    // this boot follows a rollback or is still pending confirmation, and before
+    // anything that can fail has run. The first two entries describe why this
+    // boot happened; every later entry is something that went right or wrong.
+    diag_init();
+
+    ESP_LOGI(TAG, "%s running on %s", FW_DEVICE_NAME, FW_PRODUCT_NAME);
 
     esp_err_t settings_err = settings_load();
     if (settings_err != ESP_OK) {
@@ -1136,6 +1234,15 @@ void app_main(void) {
         ESP_LOGE(TAG, "Settings load failed: %s; continuing with RAM defaults",
                  esp_err_to_name(settings_err));
     }
+
+    // The configuration is usable either way: it loaded, or the defaults took
+    // over and every consumer below has a coherent structure to read. Losing
+    // the blob is not a reason to send a working image back.
+    fw_boot_note(BOOT_COMPONENT_SETTINGS, true);
+
+    // Before anything can accept a request: the optional upload token. With no
+    // token stored this changes nothing (the panel stays open on purpose).
+    (void) fw_auth_load();
 
     settings_t cfg;
     ESP_ERROR_CHECK(settings_snapshot(&cfg));
@@ -1154,6 +1261,7 @@ void app_main(void) {
     // Reserve display DMA buffers before networking and before an internal-RAM
     // fallback allocation for history.
     ESP_ERROR_CHECK(display_init());
+    fw_boot_note(BOOT_COMPONENT_DISPLAY, true);
 
     s_hist = heap_caps_malloc(sizeof(air_history_t), MALLOC_CAP_SPIRAM);
     if (s_hist == NULL) {
@@ -1172,10 +1280,25 @@ void app_main(void) {
     if (rtc_err != ESP_OK) {
         ESP_LOGW(TAG, "RTC unavailable (%s); time will come from NTP only",
                  esp_err_to_name(rtc_err));
+        diag_record(DIAG_CODE_INIT_RTC, DIAG_SEV_WARNING, true,
+                    (int32_t) rtc_err);
     }
+
+    // Optional hardware is recorded, never decisive: a missing RTC, PMU, audio
+    // codec, microphone or SEN66 leaves a perfectly usable device, and rolling
+    // back to the previous firmware would not bring any of them back.
+    fw_boot_note(BOOT_COMPONENT_RTC, rtc_err == ESP_OK);
 
     pmu_init(display_i2c_bus()); // The device can operate without the PMU.
     pmu_set_charge_current(500);
+    fw_boot_note(BOOT_COMPONENT_PMU, pmu_available());
+
+    if (!pmu_available()) {
+        // Not an error: without a battery there is nothing to report, and the
+        // device runs from USB. It is still worth one line in the log so a
+        // bundle shows whether the PMU was ever seen.
+        diag_record(DIAG_CODE_INIT_PMU, DIAG_SEV_WARNING, false, 0);
+    }
 
     // Audio has two independent stages. The shared I2S clock core feeds both
     // the ES8311 speaker and the ES7210 microphones, but the microphone does
@@ -1186,7 +1309,11 @@ void app_main(void) {
     if (sound_err != ESP_OK) {
         ESP_LOGW(TAG, "Audio output unavailable (%s); audible alarm disabled",
                  esp_err_to_name(sound_err));
+        diag_record(DIAG_CODE_INIT_AUDIO, DIAG_SEV_WARNING, true,
+                    (int32_t) sound_err);
     }
+
+    fw_boot_note(BOOT_COMPONENT_AUDIO, sound_err == ESP_OK);
 
     sound_set_volume(cfg.alarm_volume);
 
@@ -1196,9 +1323,15 @@ void app_main(void) {
         if (mic_err != ESP_OK) {
             ESP_LOGW(TAG, "Microphone unavailable (%s); noise measurement disabled",
                      esp_err_to_name(mic_err));
+            diag_record(DIAG_CODE_INIT_MIC, DIAG_SEV_WARNING, true,
+                        (int32_t) mic_err);
         }
+
+        fw_boot_note(BOOT_COMPONENT_MIC, mic_err == ESP_OK);
     } else {
         ESP_LOGW(TAG, "Shared I2S clocks unavailable; noise measurement disabled");
+        diag_record(DIAG_CODE_INIT_MIC, DIAG_SEV_WARNING, false, 0);
+        fw_boot_note(BOOT_COMPONENT_MIC, false);
     }
 
     clock_from_rtc();
@@ -1223,7 +1356,14 @@ void app_main(void) {
 
     if (!sensor_started) {
         state_set_sensor_offline();
+        // The error code here is the one sen66_init() or sen66_start()
+        // returned, which is what a bundle needs to tell a wiring problem
+        // (ESP_ERR_NOT_FOUND) from a bus problem.
+        diag_record(DIAG_CODE_INIT_SENSOR, DIAG_SEV_ERROR, true,
+                    (int32_t) sensor_err);
     }
+
+    fw_boot_note(BOOT_COMPONENT_SENSOR, sensor_started);
 
     s_sensor_cmd_queue = xQueueCreate(SENSOR_COMMAND_QUEUE_LEN, sizeof(sensor_cmd_t));
     ESP_ERROR_CHECK(s_sensor_cmd_queue != NULL ? ESP_OK : ESP_ERR_NO_MEM);
@@ -1241,10 +1381,16 @@ void app_main(void) {
 
     lvgl_port_lock(0);
     ui_init(s_hist, &ui_cfg, display_set_brightness, display_set_sleep);
-    if (lv_timer_create(ui_timer_cb, 1000, NULL) == NULL) {
+    const bool ui_timer_ok = lv_timer_create(ui_timer_cb, 1000, NULL) != NULL;
+    if (!ui_timer_ok) {
         ESP_LOGE(TAG, "Unable to create UI timer");
     }
     lvgl_port_unlock();
+
+    // The UI exists. Whether it is ALIVE is decided by BOOT_COMPONENT_UI_TICK,
+    // which the timer callback reports on its first run: a UI that was built but
+    // never ticks is exactly what this check is for.
+    fw_boot_note(BOOT_COMPONENT_UI, ui_timer_ok);
 
     // One line at boot so a log is enough to know which AMOLED care profile is
     // running. The counters are in /api/state; nothing here repeats.
@@ -1305,7 +1451,35 @@ void app_main(void) {
 
     ESP_ERROR_CHECK(task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 
+    // The application's own services are up: the web server is listening, the
+    // sensor command queue exists and its task is running. Wi-Fi and MQTT are
+    // deliberately NOT part of this: a broker that is down must never send a
+    // working image back.
+    fw_boot_note(BOOT_COMPONENT_SERVICES, true);
+
     ESP_LOGI(TAG, "Startup complete (internal heap free: %u KB, PSRAM free: %u KB)",
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024U),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024U));
+
+    // Only a freshly installed image has something to confirm. The task waits
+    // for the mandatory checks (the UI timer reports itself on its first tick),
+    // then either confirms the image or abandons it. It is a task and not this
+    // one because confirming writes NVS and otadata, and the UI task must never
+    // be the one that does that.
+    fw_boot_info_t boot;
+    fw_boot_info(&boot);
+
+    if (boot.pending_verify) {
+        const BaseType_t confirm_result = xTaskCreate(boot_confirm_task,
+                                                      "fwconfirm",
+                                                      3072,
+                                                      NULL,
+                                                      3,
+                                                      NULL);
+        if (confirm_result != pdPASS) {
+            ESP_LOGE(TAG, "Unable to create the confirmation task; %s stays "
+                          "pending and the next reset will abandon it",
+                     boot.running_slot);
+        }
+    }
 }

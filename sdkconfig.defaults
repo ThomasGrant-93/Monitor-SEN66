@@ -20,6 +20,14 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 
+# Boot validation and rollback. With this on, an image installed by OTA boots in
+# PENDING_VERIFY: it becomes valid only when the firmware confirms it
+# (fw_boot_conclude() in main/fw_boot.c), and any reset before that makes the
+# bootloader go back to the previous image. It is a bootloader option: it needs
+# the bootloader to be reflashed to take effect, it does not touch the partition
+# table, and it is not a one-way eFuse step.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
 # 1ms tick: smooth LVGL animations
 CONFIG_FREERTOS_HZ=1000
 

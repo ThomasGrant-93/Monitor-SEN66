@@ -11,6 +11,8 @@
 #include "nvs_flash.h"
 
 #include "oled_care.h"
+#include "cfg_compat.h"
+#include "fw_meta.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -24,6 +26,15 @@
 #define NVS_KEY_VOC         "voc"
 
 #define CFG_VERSION         1U
+
+/*
+ * The schema this firmware reads and writes is one number, stated once: the OTA
+ * path compares a candidate's reported schema (FW_CONFIG_SCHEMA, from fw_meta.h)
+ * against it, and settings_load() compares it against what is in NVS. If the two
+ * ever disagree the update acceptance would be lying, so it does not compile.
+ */
+_Static_assert(CFG_VERSION == FW_CONFIG_SCHEMA,
+               "CFG_VERSION and FW_CONFIG_SCHEMA must be the same number");
 
 #define PAGE_MASK_ALL       ((uint8_t)((1U << SETTINGS_PAGES) - 1U))
 
@@ -852,22 +863,62 @@ esp_err_t settings_load(void) {
         return err;
     }
 
-    if (version != CFG_VERSION) {
+    /*
+     * The compatibility verdict is reached from the stored length alone, which
+     * is read from the NVS metadata without copying the blob. The policy itself
+     * is in cfg_compat.c (pure and host-tested); this only applies it.
+     *
+     * Length before read matters for one case in particular: a blob written by
+     * a NEWER firmware is longer than this structure. Asking for it with a
+     * smaller buffer would fail with ESP_ERR_NVS_INVALID_LENGTH after a partial
+     * copy; refusing it by length never reads a byte of it, and nothing is
+     * erased, so a firmware that can read it still finds it in flash.
+     */
+    size_t stored_len = 0U;
+
+    err = nvs_get_blob(handle, NVS_KEY, NULL, &stored_len);
+
+    if (err != ESP_OK) {
         ESP_LOGE(
             TAG,
-            "Unsupported settings version: %lu (expected %u)",
-            (unsigned long)version,
-            (unsigned int)CFG_VERSION
+            "Unable to read the settings length: %s",
+            esp_err_to_name(err)
         );
 
         nvs_close(handle);
         settings_unlock();
-        return ESP_ERR_NOT_SUPPORTED;
+        return err;
+    }
+
+    const cfg_verdict_t verdict = cfg_blob_verdict(
+        version,
+        stored_len,
+        CFG_VERSION,
+        SETTINGS_MIN_BLOB_SIZE,
+        sizeof(settings_t)
+    );
+
+    if (verdict != CFG_VERDICT_OK) {
+        ESP_LOGE(
+            TAG,
+            "Settings not loaded (%s): schema %lu, %zu bytes. %s",
+            cfg_verdict_key(verdict),
+            (unsigned long)version,
+            stored_len,
+            cfg_verdict_text(verdict)
+        );
+
+        nvs_close(handle);
+        settings_unlock();
+
+        return verdict == CFG_VERDICT_VERSION
+                   ? ESP_ERR_NOT_SUPPORTED
+                   : ESP_ERR_INVALID_SIZE;
     }
 
     /*
-     * Start from defaults so fields appended to an older
-     * structure retain their default values.
+     * Start from defaults so fields appended after this
+     * structure was written retain their default values.
      */
     settings_t tmp;
     settings_defaults(&tmp);
@@ -894,22 +945,11 @@ esp_err_t settings_load(void) {
         return err;
     }
 
-    if (len < SETTINGS_MIN_BLOB_SIZE || len > sizeof(tmp)) {
-        ESP_LOGE(
-            TAG,
-            "Invalid settings blob size: %zu",
-            len
-        );
-
-        settings_unlock();
-        return ESP_ERR_INVALID_SIZE;
-    }
-
-    if (len < sizeof(tmp)) {
+    if (cfg_blob_missing_tail(len, sizeof(tmp))) {
         ESP_LOGW(
             TAG,
-            "Settings blob is smaller than current structure "
-            "(%zu/%zu bytes); missing fields use defaults",
+            "Settings blob is smaller than the current structure "
+            "(%zu/%zu bytes); the fields it does not cover keep their defaults",
             len,
             sizeof(tmp)
         );
