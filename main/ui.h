@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "air.h"
+#include "diag_report.h"
 #include "history.h"
 #include "oled_care.h"
 
@@ -40,6 +41,13 @@ typedef struct {
     uint8_t dim_brightness_percent; // 1..100
     bool care_enabled; // master switch for pixel shifting and dim policy
     uint16_t care_shift_interval_s; // seconds between pixel shifts
+
+    // How old a measurement may be before the UI shows it as stale instead of
+    // as a current reading. It is the same window the status line already uses
+    // for "sensor not responding" (SAMPLE_STALE_S in app_main.c), passed in so
+    // the screen and the status message cannot disagree. 0 disables the
+    // freshness marker.
+    uint16_t stale_after_s;
 } ui_config_t;
 
 // `hist` must stay alive for as long as the UI exists (it is read on redraw).
@@ -60,6 +68,17 @@ void ui_update(const air_sample_t *s);
 // a plugged-in device does not need an indicator.
 void ui_set_status(const char *time_str, bool wifi, bool mqtt, const char *msg,
                    int bat_pct, bool charging);
+
+// Subsystem health for the System page, from the same model the web panel and
+// the support bundle use (diag_report.h, pure). Called from the LVGL task with
+// whatever the platform collector produced; NULL marks every subsystem unknown
+// rather than healthy.
+//
+// Each subsystem keeps its own state: a missing SEN66 never makes the
+// microphone look unavailable, and a lost network never removes the local
+// readings. The snapshot is read immediately and not stored, so the caller
+// keeps ownership of `snap`.
+void ui_set_system(const diag_snapshot_t *snap);
 
 // IP address to show in the idle view. Without it, the only way to find out
 // where the web panel is, is to look at the router. Empty string = none.

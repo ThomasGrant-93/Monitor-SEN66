@@ -36,6 +36,13 @@
 _Static_assert(CFG_VERSION == FW_CONFIG_SCHEMA,
                "CFG_VERSION and FW_CONFIG_SCHEMA must be the same number");
 
+/*
+ * The mask translation in cfg_compat.c is written against CFG_PAGE_COUNT bits.
+ * If the page count ever changes again, both would have to change together.
+ */
+_Static_assert(SETTINGS_PAGES == CFG_PAGE_COUNT,
+               "the page count and the page mask translation must agree");
+
 #define PAGE_MASK_ALL       ((uint8_t)((1U << SETTINGS_PAGES) - 1U))
 
 #define SETTINGS_TZ_DEFAULT \
@@ -957,12 +964,15 @@ esp_err_t settings_load(void) {
 
     /*
      * Migration:
-     * previous firmware versions exposed five pages.
-     * 0x1F represented all five pages enabled.
+     * the page bits were reorganised when the display was redesigned, so the
+     * stored mask is translated from the legacy layout into the current one
+     * here, in RAM only. Nothing is written back: the blob keeps the layout
+     * every firmware can read, and the translation is applied once, on load.
+     *
+     * This also covers "0x1F means all pages", which previous firmware
+     * versions needed for the five-page era: 0x1F decodes to every page.
      */
-    if (tmp.pages_mask == 0x1FU) {
-        tmp.pages_mask = PAGE_MASK_ALL;
-    }
+    tmp.pages_mask = cfg_page_mask_decode(tmp.pages_mask);
 
     /*
      * A blob no longer than the pre-AMOLED-care structure carries no care
@@ -1033,11 +1043,20 @@ esp_err_t settings_save(void) {
         return err;
     }
 
+    /*
+     * The in-RAM mask is in the current layout; the blob keeps the legacy one
+     * (see cfg_compat.h). Only the byte written changes: the structure, its
+     * size and CFG_VERSION stay exactly as they were, so an older firmware
+     * still reads this blob, and no other field is touched.
+     */
+    settings_t blob = tmp;
+    blob.pages_mask = cfg_page_mask_encode(tmp.pages_mask);
+
     err = nvs_set_blob(
         handle,
         NVS_KEY,
-        &tmp,
-        sizeof(tmp)
+        &blob,
+        sizeof(blob)
     );
 
     if (err == ESP_OK) {

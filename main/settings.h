@@ -27,7 +27,7 @@ typedef struct {
     uint16_t screen_timeout_s;
     uint16_t page_dwell_s;
 
-    uint8_t pages_mask;
+    uint8_t pages_mask; // bit i = page i visible, in the CURRENT layout
     uint16_t chart_span_min;
 
     int16_t temp_offset_dc;
@@ -145,6 +145,12 @@ esp_err_t settings_load_voc_state(void *state, size_t len);
 
 /*
  * Check whether a page is visible.
+ *
+ * `pages_mask` is always in the CURRENT page layout, in RAM: settings_load()
+ * translates the stored (legacy) bits with cfg_page_mask_decode() and
+ * settings_save() translates them back with cfg_page_mask_encode(), so every
+ * caller here, the web panel and the backup file all speak the same layout.
+ * See cfg_compat.h for the mapping and why it is not a schema bump.
  */
 static inline bool settings_page_visible(
     const settings_t *settings,

@@ -15,14 +15,14 @@ scratch, adapted to the round AMOLED: CO5300 driver over QSPI, CST9217 touch,
 an RTC for the history and a desktop simulator to iterate on the screen.
 
 <p align="center">
-  <img src="docs/img/pagina_0.png" width="300" alt="Summary screen">
+  <img src="docs/img/pagina_0.png" width="300" alt="Overview screen">
 </p>
 
 ## What it does
 
 - Measures **nine metrics** with a single sensor: CO₂, PM1.0 / PM2.5 / PM4.0 /
   PM10, VOC index, NOx index, temperature and humidity.
-- **Five pages** on a round AMOLED screen, plus an idle view that shows them
+- **Six pages** on a round AMOLED screen, plus an idle view that shows them
   all at a glance.
 - **Shows up on its own in Home Assistant** via MQTT auto-discovery, and also
   works with **HomeKit** through Homebridge ([guide](docs/HOMEBRIDGE.md)).
@@ -34,11 +34,13 @@ an RTC for the history and a desktop simulator to iterate on the screen.
   when unplugged (~6 h measured with a 1000 mAh cell).
 - The screen speaks **Spanish, English and German**.
 
-| Summary                    | CO₂                        | Particles                  |
+| Overview                   | Particles                  | Gases                      |
 |----------------------------|----------------------------|----------------------------|
 | ![](docs/img/pagina_0.png) | ![](docs/img/pagina_1.png) | ![](docs/img/pagina_2.png) |
-| **Gases**                  | **Climate**                | **Idle**                   |
-| ![](docs/img/pagina_3.png) | ![](docs/img/pagina_4.png) | ![](docs/img/reposo.png)   |
+| **Environment**            | **History**                | **System**                 |
+| ![](docs/img/pagina_3.png) | ![](docs/img/pagina_4.png) | ![](docs/img/pagina_5.png) |
+| **Idle view**              |                            |                            |
+| ![](docs/img/reposo.png)   |                            |                            |
 
 *(screenshots from the included simulator, which runs the same UI as the firmware)*
 
@@ -295,14 +297,23 @@ step further (Display OFF cuts emission; Sleep IN stops the controller), but **t
 measured**: what is measured is
 the dimming.
 
-| Page      | Contents                                                                          |
-|-----------|-----------------------------------------------------------------------------------|
-| Summary   | Traffic-light ring with the worst of the pollutants and which metric drives it    |
-| CO₂       | Large value, 400–2400 ppm ring and a chart of the last hour                       |
-| Particles | PM2.5 large with ring and its curve in the background; PM1.0 / PM4.0 / PM10 below |
-| Gases     | VOC and NOx indices in two rings                                                  |
-| Climate   | Temperature and humidity, and both curves overlaid with their own scale           |
-| Noise     | Level in dB with a 30–90 ring and a chart; see the calibration note               |
+| Page          | Contents                                                                                                                 |
+|---------------|--------------------------------------------------------------------------------------------------------------------------|
+| Overview      | CO₂ as the headline, the air-quality word that goes with it, and PM2.5 / temperature / humidity below                     |
+| Particles     | PM2.5 large, with PM1.0 / PM4.0 / PM10 underneath                                                                         |
+| Gases         | CO₂ large, with the **VOC and NOx indices** — an index, not a concentration, and the screen says `idx` rather than ppm    |
+| Environment   | Temperature, humidity and the sound level, with the note that the microphone is not a calibrated meter                    |
+| History       | CO₂ and PM2.5 over the configured window, with current, minimum and maximum; intervals with no measurement stay as gaps    |
+| System        | Subsystem states (SEN66, microphone, audio, Wi-Fi, MQTT, RTC), heap, PSRAM, firmware version and update state             |
+
+Every page carries the same frame: the page name, the clock, the network state
+and the page indicator. Where a page has a headline measurement, the ring is
+its scale and a short radial pointer reads against it — its **angle** carries
+the value, so a reading at the bottom of its band is still a legible mark
+instead of a two-degree speck. Colour is never the only channel: each state
+also carries a word, and the System page carries a shape (filled, hollow,
+dash). A reading that is not current keeps its last number, dimmed, says
+`stale`, and loses its pointer; a reading that is missing says `--`.
 
 ### Thresholds
 

@@ -48,7 +48,27 @@ void diag_record(diag_code_t code, diag_sev_t severity, bool have_err,
 // Events currently stored (0..diag_events_capacity()).
 uint32_t diag_event_count(void);
 
-// Fill `out` with a snapshot of the device. Cheap and non-blocking.
+// Fill `out` with a snapshot of the device.
+//
+// It mutates nothing and holds no lock of its own, but "cheap and
+// non-blocking" was wrong and is not repeated here. Two of the accessors it
+// reads are not bounded:
+//
+//   * sen66_present() takes the SEN66 mutex with an infinite timeout, and the
+//     sensor task can hold it for about a second while it recovers a sensor
+//     that stopped answering;
+//   * settings_snapshot() takes the settings mutex with an infinite timeout,
+//     and the web task can hold it for about a second while it commits the
+//     blob to NVS.
+//
+// It also reads the PMU (I2C on the display bus, up to four transactions with
+// a 100 ms wait each), although a two-second cache makes the I2C path the less
+// common one. The measurement behind this paragraph, and why the call cannot
+// simply move to another task, are in the diagnostics section of CLAUDE.md.
+//
+// Call it from the LVGL task, where the UI-owned state it reads (the power and
+// care debug structs) is written, and at a low rate: once per few seconds, not
+// once per frame.
 void diag_collect(diag_snapshot_t *out);
 
 // Render the event log as a JSON array into `buf`. Bounded and terminated,

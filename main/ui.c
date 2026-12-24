@@ -12,32 +12,110 @@
 #define SCR_H 466
 #define CHART_POINTS 60
 
-// Keep all UI elements away from the curved display edges.
-#define EDGE 34
+// -----------------------------------------------------------------------------
+// Design tokens: the face of a scientific instrument
+// -----------------------------------------------------------------------------
+//
+// Deep black face, hairline technical marks, big numeric readouts and a
+// restrained palette. Colour is never the only channel: every state also
+// carries a word, a shape or a position, so the screen still reads with the
+// colour gone.
+#define C_TEXT    0xE8F0F2U // primary readouts
+#define C_DIM     0x77868DU // captions, units, chrome
+#define C_FAINT   0x46545AU // the dimmest technical marks
+#define C_GRID    0x1D2529U // rules, chart grid, scale tracks
+#define C_NORMAL  0x42D6C5U // inside its normal band
+#define C_WARN    0xE9B44CU // worth acting on
+#define C_CRIT    0xE35D5BU // act now
+#define C_IDLE    0x50606AU // not measured / not available
 
-// Large gauge diameter.
-#define RING_D 380
+// The round face. One ring, 270 degrees, open at the bottom, on every page: it
+// is the frame of the composition and, where there is a headline measurement,
+// the scale a pointer reads against. At radius 186 its top edge is at y=-186,
+// which is what keeps the page title and the clock clear of it.
+#define RING_D       372
+#define RING_TRACK_W 3
+#define RING_R       186 // the track's centreline radius
 
-// The noise page is last to preserve existing pages_mask bit assignments.
+// The pointer is a short radial tick just inside the track, long enough to
+// reach it: its angle carries the value, so a reading at the bottom of its band
+// is still a mark of full length; a proportional arc would be a two-degree
+// speck there, which reads as a rendering fault rather than as "very low".
+#define NEEDLE_BOX   24
+#define NEEDLE_LEN   18
+#define NEEDLE_W     4
+#define NEEDLE_MID   (RING_R - 10)
+
+// The sweep runs clockwise from the open gap at the bottom left.
+#define RING_START_DEG 135.0f
+#define RING_SWEEP_DEG 270.0f
+
+// Vertical rhythm, measured from the centre of the face.
+#define Y_TITLE     (-166)
+#define DOTS_BOTTOM (-30)
+#define DOTS_GAP    (18)
+
+// Pages, in swipe order. The bits of `pages_mask` (settings_t) select exactly
+// this list: bit i shows page i. The redesign replaced the old set (overview,
+// CO2, particles, gases, climate, noise) with this one and the web panel's
+// "Visible pages" labels were updated with it; a saved mask keeps its bits, so
+// a device that had all six visible still shows all six.
 enum {
-    PAGE_SUMMARY = 0,
-    PAGE_CO2,
-    PAGE_PM,
-    PAGE_GAS,
-    PAGE_CLIMATE,
-    PAGE_NOISE
+    PAGE_OVERVIEW = 0, // overall status, CO2 and the comfort pair
+    PAGE_PARTICLES, // PM1.0 / PM2.5 / PM4.0 / PM10
+    PAGE_GASES, // CO2 in ppm, then the VOC and NOx indices
+    PAGE_ENVIRONMENT, // temperature, humidity, noise
+    PAGE_HISTORY, // CO2 and PM2.5 trends with now / min / max
+    PAGE_SYSTEM, // independent subsystem health
 };
 
 // -----------------------------------------------------------------------------
-// Gauge
+// Components
 // -----------------------------------------------------------------------------
 
+// A measurement readout: caption, value and unit stacked on one point. The
+// fixed offsets are what keep every readout on the face aligned with the
+// others; only the value's font differs between a headline and a secondary
+// number.
+typedef struct {
+    lv_obj_t *cap;
+    lv_obj_t *val;
+    lv_obj_t *unit;
+} readout_t;
+
+// The headline scale: a hairline 270-degree ring, a radial pointer that reads
+// against it, and the caption, the big number and the state word inside. The
+// point array belongs to the struct because lv_line stores the pointer instead
+// of copying it.
 typedef struct {
     lv_obj_t *arc;
-    lv_obj_t *value;
-    lv_obj_t *unit;
-    lv_obj_t *caption;
-} gauge_t;
+    lv_obj_t *needle;
+    lv_point_precise_t pts[2];
+
+    // The fraction the pointer currently sits at. A value that did not move
+    // must not be re-placed: lv_line_set_points_mutable() and lv_obj_align()
+    // each invalidate the pointer, and a ring on a page that is open all day
+    // was redrawing that one mark every single second.
+    float needle_fraction;
+
+    lv_obj_t *cap;
+    lv_obj_t *val;
+    lv_obj_t *level;
+    bool needle_hidden;
+} scale_t;
+
+// One row of the system page. The mark is a real object, so its shape (filled,
+// hollow, dash) carries the same information the colour does. `last` is the
+// availability the row was last painted with, so an unchanged state never
+// repaints the mark.
+typedef struct {
+    lv_obj_t *mark;
+    lv_obj_t *label;
+    lv_obj_t *state;
+    int8_t last;
+} sysrow_t;
+
+#define SYS_ROW_COUNT 6
 
 // -----------------------------------------------------------------------------
 // Global UI state
@@ -73,50 +151,59 @@ static int s_page_col[UI_PAGE_COUNT];
 static int s_cols;
 static int s_cur_col;
 
-// Gauges.
-static gauge_t s_g_summary;
-static gauge_t s_g_co2;
-static gauge_t s_g_pm;
-static gauge_t s_g_voc;
-static gauge_t s_g_nox;
-static gauge_t s_g_noise;
+// Overview: the status ring, the CO2 stack inside it and the comfort pair.
+static scale_t s_ov_ring;
+static lv_obj_t *s_ov_sub;
+static readout_t s_ov_sec[3];
 
-// Summary page.
-static lv_obj_t *s_sum_center;
-static lv_obj_t *s_sum_sub;
-static lv_obj_t *s_sum_name[4];
-static lv_obj_t *s_sum_val[4];
+// Particles: the PM2.5 ring and the three other fractions under it.
+static scale_t s_pm_ring;
+static readout_t s_pm_other[3];
 
-// PM page.
-static lv_obj_t *s_pm_level;
-static lv_obj_t *s_pm_name[3];
-static lv_obj_t *s_pm_val[3];
+// Gases: CO2 in ppm, then the two indices.
+static scale_t s_gas_co2;
+static readout_t s_gas_voc;
+static readout_t s_gas_nox;
 
-// CO2 page.
-static lv_obj_t *s_co2_level;
-static lv_obj_t *s_co2_chart;
-static lv_chart_series_t *s_co2_ser;
+// Environment: three rows, name on the left and reading on the right.
+static lv_obj_t *s_env_val[3];
+static lv_obj_t *s_env_note;
 
-// PM chart.
-static lv_obj_t *s_pm_chart;
-static lv_chart_series_t *s_pm_ser;
+// History: one chart, two series on their own vertical axes.
+static lv_obj_t *s_hist_chart;
+static lv_chart_series_t *s_hist_ser_co2;
+static lv_chart_series_t *s_hist_ser_pm;
+static lv_obj_t *s_hist_span;
+static lv_obj_t *s_hist_state[2];
+static lv_obj_t *s_hist_cur[2];
+static lv_obj_t *s_hist_lo[2];
+static lv_obj_t *s_hist_hi[2];
 
-// Noise page.
-static lv_obj_t *s_noise_level;
-static lv_obj_t *s_noise_chart;
-static lv_chart_series_t *s_noise_ser;
+// System: subsystem rows and the memory/firmware lines.
+static lv_obj_t *s_sys_version;
+static lv_obj_t *s_sys_mem;
+static lv_obj_t *s_sys_update;
+static sysrow_t s_sys_rows[SYS_ROW_COUNT];
 
-// Climate page.
-static lv_obj_t *s_cl_temp;
-static lv_obj_t *s_cl_hum;
-static lv_obj_t *s_cl_chart;
-static lv_chart_series_t *s_cl_ser;
-static lv_chart_series_t *s_cl_ser_hum;
+// System page data, copied out of the diagnostics snapshot when it arrives.
+// Only what the screen shows is kept: the six subsystems it has room for, the
+// memory numbers and the update state. The snapshot itself is not stored.
+typedef struct {
+    diag_avail_t sub[SYS_ROW_COUNT];
 
-// Gas page.
-static lv_obj_t *s_gas_chart;
-static lv_chart_series_t *s_gas_ser_voc;
-static lv_chart_series_t *s_gas_ser_nox;
+    bool have_heap;
+    uint32_t heap_free;
+    bool have_psram;
+    uint32_t psram_free;
+
+    char version[DIAG_VER_TEXT];
+    char slot[DIAG_SLOT_TEXT];
+    char ota_state[DIAG_SLOT_TEXT];
+    bool ota_busy;
+    uint32_t ota_percent;
+} sysinfo_t;
+
+static sysinfo_t s_sys;
 
 // Idle and power management.
 static uint32_t s_idle_s;
@@ -203,23 +290,6 @@ static void label_set_color(lv_obj_t *label, uint32_t rgb) {
     lv_obj_set_style_text_color(label, want, 0);
 }
 
-// Set an arc indicator colour only when it actually differs.
-static void arc_set_color(lv_obj_t *arc, uint32_t rgb) {
-    if (arc == NULL) {
-        return;
-    }
-
-    const lv_color_t want = col(rgb);
-
-    if (lv_color_eq(
-            lv_obj_get_style_arc_color(arc, LV_PART_INDICATOR),
-            want)) {
-        return;
-    }
-
-    lv_obj_set_style_arc_color(arc, want, LV_PART_INDICATOR);
-}
-
 // Set a background colour only when it actually differs.
 static void bg_set_color(lv_obj_t *obj, uint32_t rgb) {
     if (obj == NULL) {
@@ -298,160 +368,359 @@ static lv_obj_t *make_label(
     return label;
 }
 
-// Create a secondary metric: a small caption above its value.
-static void mini_create(
-    lv_obj_t *parent,
-    lv_obj_t **name,
-    lv_obj_t **value,
-    int dx,
-    int dy,
-    const lv_font_t *font_value) {
-    *name = make_label(parent, &ui_font_14, 0x64748b);
-    lv_obj_set_style_text_align(*name, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(*name, LV_ALIGN_CENTER, dx, dy);
-
-    *value = make_label(parent, font_value, 0xffffff);
-    lv_obj_set_style_text_align(*value, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(*value, LV_ALIGN_CENTER, dx, dy + 22);
-}
-
 // -----------------------------------------------------------------------------
-// Gauge creation and updates
+// Measurement state
 // -----------------------------------------------------------------------------
 
-static void gauge_create(
-    gauge_t *g,
-    lv_obj_t *parent,
-    int size,
-    int thickness,
-    const lv_font_t *font_value,
-    const lv_font_t *font_small) {
-    g->arc = lv_arc_create(parent);
-
-    lv_obj_set_size(g->arc, size, size);
-    lv_obj_center(g->arc);
-
-    lv_arc_set_rotation(g->arc, 0);
-    lv_arc_set_bg_angles(g->arc, 135, 45);
-    lv_arc_set_range(g->arc, 0, 1000);
-    lv_arc_set_value(g->arc, 0);
-
-    lv_obj_remove_style(g->arc, NULL, LV_PART_KNOB);
-    lv_obj_set_clickable(g->arc, false);
-
-    lv_obj_set_style_arc_width(
-        g->arc,
-        thickness,
-        LV_PART_MAIN
-    );
-
-    // A thinner indicator gives the gauge a more refined appearance.
-    lv_obj_set_style_arc_width(
-        g->arc,
-        thickness > 16 ? thickness - 8 : thickness - 4,
-        LV_PART_INDICATOR
-    );
-
-    lv_obj_set_style_arc_color(
-        g->arc,
-        col(0x1e293b),
-        LV_PART_MAIN
-    );
-
-    lv_obj_set_style_arc_color(
-        g->arc,
-        col(0x22c55e),
-        LV_PART_INDICATOR
-    );
-
-    lv_obj_set_style_arc_rounded(
-        g->arc,
-        true,
-        LV_PART_INDICATOR
-    );
-
-    lv_obj_set_event_bubble(g->arc, true);
-
-    g->value = make_label(parent, font_value, 0xffffff);
-    lv_obj_align(g->value, LV_ALIGN_CENTER, 0, -10);
-
-    g->unit = make_label(parent, font_small, 0x94a3b8);
-    lv_obj_align_to(
-        g->unit,
-        g->value,
-        LV_ALIGN_OUT_BOTTOM_MID,
-        0,
-        2
-    );
-
-    g->caption = make_label(parent, font_small, 0x64748b);
-    lv_obj_align(
-        g->caption,
-        LV_ALIGN_CENTER,
-        0,
-        -size / 2 + thickness + 22
-    );
+// A metric's value as text: the number, or "--" when it is not available.
+// NAN never becomes a zero here, and fmt_value() is the one place that decides.
+static void value_text(
+    char *buf,
+    size_t len,
+    air_metric_t metric,
+    float value) {
+    fmt_value(buf, len, metric, value);
 }
 
-static void gauge_update(gauge_t *g, air_metric_t metric, float value) {
-    if (g == NULL || g->arc == NULL) {
+// The UI palette is deliberately narrower than the five-level classification:
+// the word carries the detail, the colour carries the urgency. GOOD and FAIR
+// therefore share the calm teal, and no state is ever told by colour alone.
+static uint32_t level_rgb(air_level_t level) {
+    switch (level) {
+        case AIR_LVL_GOOD:
+        case AIR_LVL_FAIR:
+            return C_NORMAL;
+
+        case AIR_LVL_MODERATE:
+            return C_WARN;
+
+        case AIR_LVL_POOR:
+        case AIR_LVL_BAD:
+            return C_CRIT;
+
+        default:
+            return C_IDLE;
+    }
+}
+
+// The state word and colour for a headline measurement.
+//
+//   * A value that is not available says so instead of showing a stale or
+//     invented number.
+//   * A value that is stale keeps its last known number but is dimmed and
+//     labelled, so a reading from minutes ago cannot pass for a current one.
+static void state_style(
+    float value,
+    air_level_t level,
+    bool stale,
+    uint32_t *rgb,
+    const char **word) {
+    if (!isfinite(value)) {
+        // "Not available" is a word, not a dash: a row of dashes reads like a
+        // formatting fault, and the same word is used for a subsystem that is
+        // not running on the System page.
+        *rgb = C_IDLE;
+        *word = T(STR_ST_NA);
         return;
     }
 
-    const air_level_t level = air_level(metric, value);
+    if (stale) {
+        *rgb = C_IDLE;
+        *word = T(STR_ST_STALE);
+        return;
+    }
 
-    arc_set_color(
-        g->arc,
-        air_level_color(level)
+    *rgb = level_rgb(level);
+    *word = i18n_level(level);
+}
+
+// The colour for a value: the readout white while it is current, the dim
+// technical grey when it is not available or not current. A number that is not
+// current must not look like a measurement taken just now, and one that is not
+// available must not look like either.
+static uint32_t value_rgb(float value, bool stale) {
+    return (!isfinite(value) || stale) ? C_DIM : C_TEXT;
+}
+
+// A human byte count for the system page: "42K" or "1.2M".
+static void size_text(char *buf, size_t len, uint32_t bytes) {
+    const uint32_t kb = bytes / 1024U;
+
+    if (kb >= 1024U) {
+        snprintf(buf, len, "%u.%uM", (unsigned) (kb / 1024U),
+                 (unsigned) ((kb % 1024U) / 100U));
+        return;
+    }
+
+    snprintf(buf, len, "%uK", (unsigned) kb);
+}
+
+// -----------------------------------------------------------------------------
+// Components
+// -----------------------------------------------------------------------------
+
+// A readout: a caption, the number and an optional unit on one vertical axis.
+// The offsets are derived from the value font's own line height, so a headline
+// figure and a secondary one stay aligned with each other.
+static void readout_create(
+    readout_t *r,
+    lv_obj_t *parent,
+    const lv_font_t *font_value,
+    int x,
+    int y,
+    const char *caption,
+    const char *unit) {
+    const int h = lv_font_get_line_height(font_value);
+
+    r->cap = make_label(parent, &ui_font_14, C_DIM);
+    lv_obj_set_style_text_align(r->cap, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(r->cap, caption != NULL ? caption : "");
+    lv_obj_align(r->cap, LV_ALIGN_CENTER, x, y - h / 2 - 12);
+
+    r->val = make_label(parent, font_value, C_TEXT);
+    lv_obj_set_style_text_align(r->val, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(r->val, LV_ALIGN_CENTER, x, y);
+
+    r->unit = NULL;
+
+    if (unit != NULL && unit[0] != '\0') {
+        r->unit = make_label(parent, &ui_font_16, C_DIM);
+        lv_obj_set_style_text_align(r->unit, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_text(r->unit, unit);
+        lv_obj_align(r->unit, LV_ALIGN_CENTER, x, y + h / 2 + 14);
+    }
+}
+
+// Write a readout's number and colour. Both setters already no-op when the
+// value did not change, which is what keeps an idle page from redrawing.
+static void readout_set(readout_t *r, const char *text, uint32_t rgb) {
+    if (r == NULL) {
+        return;
+    }
+
+    label_set_text(r->val, text);
+    label_set_color(r->val, rgb);
+}
+
+// The 270-degree ring. It is only ever the frame and the scale: the value is
+// read off the pointer, never off a filled arc, so the ring can stay a
+// hairline and does not need a second style for the indicator.
+static lv_obj_t *ring_create(lv_obj_t *parent) {
+    lv_obj_t *ring = lv_arc_create(parent);
+
+    lv_obj_set_size(ring, RING_D, RING_D);
+    lv_obj_center(ring);
+
+    lv_arc_set_rotation(ring, 0);
+    lv_arc_set_bg_angles(ring, (int32_t) RING_START_DEG,
+                         (int32_t) RING_START_DEG + (int32_t) RING_SWEEP_DEG -
+                         360);
+    lv_arc_set_range(ring, 0, 100);
+    lv_arc_set_value(ring, 0);
+
+    lv_obj_remove_style(ring, NULL, LV_PART_KNOB);
+    lv_obj_set_clickable(ring, false);
+
+    lv_obj_set_style_arc_width(ring, RING_TRACK_W, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(ring, col(C_GRID), LV_PART_MAIN);
+
+    // The indicator is never drawn: the pointer replaces it.
+    lv_obj_set_style_arc_width(ring, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(ring, LV_OPA_TRANSP, LV_PART_INDICATOR);
+
+    lv_obj_set_event_bubble(ring, true);
+
+    return ring;
+}
+
+// Place the pointer at `fraction` of the sweep, or hide it when there is no
+// value. Integer coordinates are used on purpose: lv_point_precise_t is a float
+// pair only when LV_USE_FLOAT is on, and the firmware's LVGL runs without it.
+static void needle_set(scale_t *s, float fraction) {
+    if (s == NULL || s->needle == NULL) {
+        return;
+    }
+
+    // `!(fraction >= 0)` is also true for NAN, which is what an unavailable
+    // measurement is.
+    if (!(fraction >= 0.0f)) {
+        if (!s->needle_hidden) {
+            lv_obj_set_hidden(s->needle, true);
+            s->needle_hidden = true;
+        }
+
+        return;
+    }
+
+    if (fraction > 1.0f) {
+        fraction = 1.0f;
+    }
+
+    // Already there and visible: rewriting the points would invalidate the
+    // pointer for no visual change. NaN never equals anything, so the guard is
+    // only reached with a real position.
+    if (!s->needle_hidden && s->needle_fraction == fraction) {
+        return;
+    }
+
+    s->needle_fraction = fraction;
+
+    const float rad =
+            (RING_START_DEG + RING_SWEEP_DEG * fraction) * 0.01745329252f;
+    const float ca = cosf(rad);
+    const float sa = sinf(rad);
+    const float half = NEEDLE_LEN / 2.0f;
+
+    s->pts[0].x = (lv_value_precise_t) (NEEDLE_BOX / 2.0f - half * ca);
+    s->pts[0].y = (lv_value_precise_t) (NEEDLE_BOX / 2.0f - half * sa);
+    s->pts[1].x = (lv_value_precise_t) (NEEDLE_BOX / 2.0f + half * ca);
+    s->pts[1].y = (lv_value_precise_t) (NEEDLE_BOX / 2.0f + half * sa);
+
+    lv_line_set_points_mutable(s->needle, s->pts, 2);
+
+    lv_obj_align(
+        s->needle,
+        LV_ALIGN_CENTER,
+        (lv_coord_t) lroundf(NEEDLE_MID * ca),
+        (lv_coord_t) lroundf(NEEDLE_MID * sa)
     );
 
+    if (s->needle_hidden) {
+        lv_obj_set_hidden(s->needle, false);
+        s->needle_hidden = false;
+    }
+}
+
+// The headline scale: the ring, the pointer, the caption with its unit, the big
+// number and the state word under it.
+static void scale_create(
+    scale_t *s,
+    lv_obj_t *parent,
+    const lv_font_t *font_value) {
+    s->arc = ring_create(parent);
+
+    s->needle = lv_line_create(parent);
+    lv_obj_remove_style_all(s->needle);
+    lv_obj_set_size(s->needle, NEEDLE_BOX, NEEDLE_BOX);
+    lv_obj_set_style_line_width(s->needle, NEEDLE_W, 0);
+    lv_obj_set_style_line_color(s->needle, col(C_NORMAL), 0);
+    lv_obj_set_style_line_rounded(s->needle, true, 0);
+    lv_obj_set_hidden(s->needle, true);
+    s->needle_hidden = true;
+    s->needle_fraction = -1.0f;
+
+    s->cap = make_label(parent, &ui_font_14, C_DIM);
+    lv_obj_set_style_text_align(s->cap, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s->cap, LV_ALIGN_CENTER, 0, -92);
+
+    s->val = make_label(parent, font_value, C_TEXT);
+    lv_obj_align(s->val, LV_ALIGN_CENTER, 0, -38);
+
+    s->level = make_label(parent, &ui_font_14, C_DIM);
+    lv_obj_align(s->level, LV_ALIGN_CENTER, 0, 24);
+}
+
+// Where the value sits in its band, 0..1. A metric with no band of its own, or
+// no value, has no position. This is the project's existing display band
+// (air_gauge_min/max) and not a new scale.
+static float scale_fraction(air_metric_t metric, float value) {
     const float lo = air_gauge_min(metric);
     const float hi = air_gauge_max(metric);
 
-    int32_t pos = 0;
-
-    if (isfinite(value) &&
-        isfinite(lo) &&
-        isfinite(hi) &&
-        hi > lo) {
-        float fraction = (value - lo) / (hi - lo);
-
-        if (fraction < 0.0f) {
-            fraction = 0.0f;
-        }
-
-        if (fraction > 1.0f) {
-            fraction = 1.0f;
-        }
-
-        pos = (int32_t) (fraction * 1000.0f);
+    if (!isfinite(value) || !isfinite(lo) || !isfinite(hi) || hi <= lo) {
+        return NAN;
     }
 
-    lv_arc_set_value(g->arc, pos);
+    float fraction = (value - lo) / (hi - lo);
+
+    if (fraction < 0.0f) {
+        fraction = 0.0f;
+    }
+
+    if (fraction > 1.0f) {
+        fraction = 1.0f;
+    }
+
+    return fraction;
+}
+
+// The whole sample, as a position on the same sweep: one fifth of the dial per
+// level. This is the qualitative reading the overview's ring shows, so its
+// pointer, number and word all describe the sample rather than only the CO2
+// figure printed inside it.
+static float level_fraction(air_level_t level) {
+    switch (level) {
+        case AIR_LVL_GOOD:     return 0.2f;
+        case AIR_LVL_FAIR:     return 0.4f;
+        case AIR_LVL_MODERATE: return 0.6f;
+        case AIR_LVL_POOR:     return 0.8f;
+        case AIR_LVL_BAD:      return 1.0f;
+        default:               return NAN;
+    }
+}
+
+// Write the scale's number, word, pointer colour and pointer position. The
+// position is passed in because the overview's pointer reads the whole sample
+// while the number inside it is CO2.
+static void scale_set(
+    scale_t *s,
+    air_metric_t metric,
+    float value,
+    air_level_t level,
+    bool stale,
+    float fraction) {
+    if (s == NULL || s->arc == NULL) {
+        return;
+    }
+
+    uint32_t rgb;
+    const char *word;
+
+    state_style(value, level, stale, &rgb, &word);
 
     char buf[16];
 
-    fmt_value(buf, sizeof(buf), metric, value);
-    label_set_text(g->value, buf);
+    value_text(buf, sizeof(buf), metric, value);
+    label_set_text(s->val, buf);
 
-    label_set_text(
-        g->unit,
-        air_metric_unit_ui(metric)
-    );
+    // A value that is not current is not written in the readout white: the
+    // number is still the last known one, and it should not look like a
+    // measurement taken just now.
+    label_set_color(s->val, value_rgb(value, stale));
 
-    label_set_text(
-        g->caption,
-        i18n_metric(metric)
-    );
+    // The pointer is part of "this is a current measurement": the ring keeps
+    // the last known number, dimmed, but nothing points at it once the reading
+    // is not current, or not there at all.
+    if (!isfinite(value) || stale) {
+        needle_set(s, NAN);
+    } else {
+        needle_set(s, fraction);
+    }
 
-    // The value width may change; keep the unit centered below it.
-    lv_obj_align_to(
-        g->unit,
-        g->value,
-        LV_ALIGN_OUT_BOTTOM_MID,
-        0,
-        2
-    );
+    char cap[40];
+    const char *unit = air_metric_unit_ui(metric);
+
+    if (unit[0] == '\0') {
+        snprintf(cap, sizeof(cap), "%s", i18n_metric(metric));
+    } else {
+        snprintf(cap, sizeof(cap), "%s %s", i18n_metric(metric), unit);
+    }
+
+    label_set_text(s->cap, cap);
+    label_set_text(s->level, word);
+    label_set_color(s->level, rgb);
+
+    // The pointer takes the same colour as the word, so the mark and the state
+    // it belongs to are never two different stories.
+    if (s->needle != NULL) {
+        const lv_color_t want = col(rgb);
+
+        if (!lv_color_eq(
+                lv_obj_get_style_line_color(s->needle, 0),
+                want)) {
+            lv_obj_set_style_line_color(s->needle, want, 0);
+        }
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -484,7 +753,7 @@ static void chart_create(
 
     lv_obj_set_style_line_color(
         chart,
-        col(0x1e293b),
+        col(C_GRID),
         LV_PART_MAIN
     );
 
@@ -538,13 +807,18 @@ static int32_t chart_point(float value, float scale) {
 }
 
 // Refresh a chart from the history window.
-static void chart_refresh_axis(
+//
+// Returns the number of output points that carry a measurement. That is the
+// only honest measure of how full the window is -- the alternative, calling
+// air_history_series() a second time to count, would scan the history twice
+// for a number this pass already has.
+static int chart_refresh_axis(
     lv_obj_t *chart,
     lv_chart_series_t *ser,
     air_metric_t metric,
     lv_chart_axis_t axis) {
     if (chart == NULL || ser == NULL || s_hist == NULL) {
-        return;
+        return 0;
     }
 
     const uint32_t span =
@@ -575,20 +849,31 @@ static void chart_refresh_axis(
     const float scale =
             air_metric_decimals(metric) ? 10.0f : 1.0f;
 
-    // Rewriting a series has a cost out of all proportion to what changed: the
-    // chart is in SHIFT update mode, so every single point write invalidates
-    // the whole object, and it also costs a history scan and a chart refresh.
-    // The series only changes when the history does, so an identical one --
-    // a steady reading, or a metric with no sensor at all -- can be skipped.
+    // Count the points that carry a measurement, and check whether the series
+    // already holds exactly this one, in the same pass. Rewriting a series has
+    // a cost out of all proportion to what changed: the chart is in SHIFT
+    // update mode, so every single point write invalidates the whole object,
+    // and it also costs a history scan and a chart refresh. The series only
+    // changes when the history does, so an identical one -- a steady reading,
+    // or a metric with no sensor at all -- can be skipped.
     int32_t *current = lv_chart_get_series_y_array(chart, ser);
     bool unchanged = current != NULL;
+    int valid = 0;
 
-    for (int i = 0; unchanged && i < CHART_POINTS; i++) {
-        unchanged = current[i] == chart_point(points[i], scale);
+    for (int i = 0; i < CHART_POINTS; i++) {
+        const int32_t point = chart_point(points[i], scale);
+
+        if (point != LV_CHART_POINT_NONE) {
+            valid++;
+        }
+
+        if (unchanged && current[i] != point) {
+            unchanged = false;
+        }
     }
 
     if (unchanged) {
-        return;
+        return valid;
     }
 
     // Add 10% padding and a minimum range for flat lines.
@@ -616,13 +901,15 @@ static void chart_refresh_axis(
             chart_point(points[i], scale)
         );
     }
+
+    return valid;
 }
 
-static void chart_refresh(
+static int chart_refresh(
     lv_obj_t *chart,
     lv_chart_series_t *ser,
     air_metric_t metric) {
-    chart_refresh_axis(
+    return chart_refresh_axis(
         chart,
         ser,
         metric,
@@ -630,430 +917,457 @@ static void chart_refresh(
     );
 }
 
+// History state for one series.
+//
+// The window is classified from the number of points that actually carry a
+// measurement, never from "is there any break in the line": a device that was
+// just switched on has a partly filled window, and calling that "no data"
+// hides the readings it does have. A break is still drawn as a break -- no
+// point is ever interpolated to fill it -- so the state word and the line can
+// disagree about nothing.
+//
+// `live` is the current reading for the same metric, which is a different
+// question: a window can be full of valid samples and the sensor can have
+// stopped responding a minute ago.
+static void hist_state_set(int index, int valid, float live, bool stale) {
+    if (index < 0 || index >= 2 || s_hist_state[index] == NULL) {
+        return;
+    }
+
+    str_id_t id = STR_COUNT;
+    uint32_t rgb = C_IDLE;
+
+    if (!isfinite(live) && valid == 0) {
+        // Not one slot in the window and nothing current either: the source
+        // is not reporting at all, which is not the same as "there is history
+        // and it is empty".
+        id = STR_ST_NA;
+    } else if (stale) {
+        // The reading is no longer current. This is about the reading, not the
+        // window: the stored samples are what they are, and the line still
+        // shows them.
+        id = STR_ST_STALE;
+        rgb = C_WARN;
+    } else if (valid == 0) {
+        id = STR_HIST_GAP;
+    } else if (valid < CHART_POINTS) {
+        id = STR_HIST_PARTIAL;
+    } else {
+        // Complete and current: there is nothing to say, and the word is
+        // removed rather than left over from the previous state.
+    }
+
+    if (id == STR_COUNT) {
+        lv_obj_set_hidden(s_hist_state[index], true);
+        return;
+    }
+
+    label_set_text(s_hist_state[index], T(id));
+    label_set_color(s_hist_state[index], rgb);
+    lv_obj_set_hidden(s_hist_state[index], false);
+}
+
 // -----------------------------------------------------------------------------
 // Page construction
 // -----------------------------------------------------------------------------
 
-static void build_summary(lv_obj_t *tile) {
-    gauge_create(
-        &s_g_summary,
-        tile,
-        RING_D,
-        22,
-        &ui_font_28,
-        &ui_font_16
-    );
+// A page title, always in the same place and the same weight: it is what makes
+// the six screens read as one instrument.
+static lv_obj_t *page_title(lv_obj_t *tile, str_id_t id) {
+    lv_obj_t *title = make_label(tile, &ui_font_14, C_DIM);
 
-    // The summary gauge is a status indicator, not a numeric gauge.
-    lv_obj_set_hidden(s_g_summary.value, true);
-    lv_obj_set_hidden(s_g_summary.unit, true);
-    lv_obj_set_hidden(s_g_summary.caption, true);
+    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(title, T(id));
+    lv_obj_align(title, LV_ALIGN_CENTER, 0, Y_TITLE);
 
-    // Fill the entire track when displaying the overall status.
-    lv_obj_set_style_arc_width(
-        s_g_summary.arc,
-        22,
-        LV_PART_INDICATOR
-    );
+    return title;
+}
 
-    s_sum_center = make_label(
-        tile,
-        &ui_font_28,
-        0xffffff
-    );
+// "<name> <unit>" for a readout caption, so a number on the face carries its
+// unit without a second label.
+static void caption_text(
+    char *buf,
+    size_t len,
+    air_metric_t metric,
+    const char *name) {
+    const char *unit = air_metric_unit_ui(metric);
 
-    lv_obj_align(
-        s_sum_center,
-        LV_ALIGN_CENTER,
-        0,
-        -66
-    );
-
-    s_sum_sub = make_label(
-        tile,
-        &ui_font_16,
-        0x94a3b8
-    );
-
-    lv_obj_align(
-        s_sum_sub,
-        LV_ALIGN_CENTER,
-        0,
-        -32
-    );
-
-    // 2x2 grid of secondary metrics.
-    static const int dx[4] = {-74, 74, -74, 74};
-    static const int dy[4] = {8, 8, 68, 68};
-
-    for (int i = 0; i < 4; i++) {
-        mini_create(
-            tile,
-            &s_sum_name[i],
-            &s_sum_val[i],
-            dx[i],
-            dy[i],
-            &ui_font_22
-        );
+    if (name == NULL) {
+        name = i18n_metric(metric);
     }
+
+    if (unit[0] == '\0') {
+        snprintf(buf, len, "%s", name);
+        return;
+    }
+
+    snprintf(buf, len, "%s %s", name, unit);
 }
 
-static void build_co2(lv_obj_t *tile) {
-    // Create the chart first so that the gauge appears above it.
-    chart_create(
-        &s_co2_chart,
-        &s_co2_ser,
-        tile,
-        430,
-        90,
-        0x38bdf8
-    );
+// Overview: the ring is the overall status, the number inside it is CO2 and the
+// line under it says why or what to do. PM2.5, temperature and humidity follow
+// underneath.
+static void build_overview(lv_obj_t *tile) {
+    page_title(tile, STR_PAGE_OVERVIEW);
 
-    lv_obj_align(
-        s_co2_chart,
-        LV_ALIGN_CENTER,
-        0,
-        100
-    );
+    scale_create(&s_ov_ring, tile, &ui_font_48);
 
-    gauge_create(
-        &s_g_co2,
-        tile,
-        RING_D,
-        22,
-        &ui_font_48,
-        &ui_font_16
-    );
+    s_ov_sub = make_label(tile, &ui_font_14, C_IDLE);
+    lv_obj_set_style_text_align(s_ov_sub, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(s_ov_sub, "");
+    lv_obj_align(s_ov_sub, LV_ALIGN_CENTER, 0, 58);
 
-    lv_obj_align(
-        s_g_co2.value,
-        LV_ALIGN_CENTER,
-        0,
-        -44
-    );
+    char cap[40];
 
-    lv_obj_align(
-        s_g_co2.caption,
-        LV_ALIGN_CENTER,
-        0,
-        -96
-    );
+    caption_text(cap, sizeof(cap), AIR_PM25, NULL);
+    readout_create(&s_ov_sec[0], tile, &ui_font_22, -100, 112, cap, NULL);
 
-    s_co2_level = make_label(
-        tile,
-        &ui_font_22,
-        0xffffff
-    );
+    caption_text(cap, sizeof(cap), AIR_TEMP, T(STR_LBL_TEMP));
+    readout_create(&s_ov_sec[1], tile, &ui_font_22, 0, 112, cap, NULL);
 
-    lv_obj_align(
-        s_co2_level,
-        LV_ALIGN_CENTER,
-        0,
-        26
-    );
+    caption_text(cap, sizeof(cap), AIR_HUM, T(STR_LBL_HUM));
+    readout_create(&s_ov_sec[2], tile, &ui_font_22, 100, 112, cap, NULL);
 }
 
-// PM chart color.
-#define PM_COL 0x2dd4bf
+// Particles: PM2.5 is the headline. The three other fractions share its unit
+// and follow it underneath.
+static void build_particles(lv_obj_t *tile) {
+    page_title(tile, STR_PAGE_PARTICLES);
 
-static void build_pm(lv_obj_t *tile) {
-    // Create the chart first so that it appears below the gauge.
-    chart_create(
-        &s_pm_chart,
-        &s_pm_ser,
-        tile,
-        430,
-        90,
-        PM_COL
-    );
+    scale_create(&s_pm_ring, tile, &ui_font_48);
 
-    lv_obj_align(
-        s_pm_chart,
-        LV_ALIGN_CENTER,
-        0,
-        100
-    );
-
-    gauge_create(
-        &s_g_pm,
-        tile,
-        RING_D,
-        22,
-        &ui_font_48,
-        &ui_font_16
-    );
-
-    lv_obj_align(
-        s_g_pm.value,
-        LV_ALIGN_CENTER,
-        0,
-        -48
-    );
-
-    lv_obj_align(
-        s_g_pm.caption,
-        LV_ALIGN_CENTER,
-        0,
-        -100
-    );
-
-    s_pm_level = make_label(
-        tile,
-        &ui_font_22,
-        0xffffff
-    );
-
-    lv_obj_align(
-        s_pm_level,
-        LV_ALIGN_CENTER,
-        0,
-        22
-    );
-
-    static const int dx[3] = {-95, 0, 95};
+    static const air_metric_t others[3] = {
+        AIR_PM1, AIR_PM4, AIR_PM10,
+    };
 
     for (int i = 0; i < 3; i++) {
-        mini_create(
+        readout_create(
+            &s_pm_other[i],
             tile,
-            &s_pm_name[i],
-            &s_pm_val[i],
-            dx[i],
-            64,
-            &ui_font_22
-        );
-
-        // Keep the values readable above the chart line.
-        lv_obj_set_style_bg_color(
-            s_pm_name[i],
-            col(0x000000),
-            0
-        );
-
-        lv_obj_set_style_bg_opa(
-            s_pm_name[i],
-            LV_OPA_COVER,
-            0
-        );
-
-        lv_obj_set_style_pad_hor(
-            s_pm_name[i],
-            5,
-            0
-        );
-
-        lv_obj_set_style_bg_color(
-            s_pm_val[i],
-            col(0x000000),
-            0
-        );
-
-        lv_obj_set_style_bg_opa(
-            s_pm_val[i],
-            LV_OPA_COVER,
-            0
-        );
-
-        lv_obj_set_style_pad_hor(
-            s_pm_val[i],
-            5,
-            0
+            &ui_font_22,
+            (i - 1) * 100,
+            112,
+            i18n_metric(others[i]),
+            NULL
         );
     }
 }
 
-// Gas metric colors.
-#define GAS_COL_VOC 0xa78bfa
-#define GAS_COL_NOX 0x38bdf8
+// Gases: CO2 in ppm on the scale, then the two Sensirion indices. An index is
+// not a concentration, and the caption says so instead of letting a bare
+// number be read as ppm.
+static void build_gases(lv_obj_t *tile) {
+    page_title(tile, STR_PAGE_GASES);
 
-static void build_gas(lv_obj_t *tile) {
-    // The chart is below both gauges.
-    chart_create(
-        &s_gas_chart,
-        &s_gas_ser_voc,
-        tile,
-        430,
-        90,
-        GAS_COL_VOC
-    );
+    scale_create(&s_gas_co2, tile, &ui_font_48);
 
-    s_gas_ser_nox = chart_add_secondary(
-        s_gas_chart,
-        GAS_COL_NOX
-    );
+    char cap[40];
 
-    lv_obj_align(
-        s_gas_chart,
-        LV_ALIGN_CENTER,
-        0,
-        100
-    );
+    caption_text(cap, sizeof(cap), AIR_VOC, NULL);
+    readout_create(&s_gas_voc, tile, &ui_font_22, -100, 112, cap, NULL);
 
-    lv_obj_t *title = make_label(
-        tile,
-        &ui_font_16,
-        0x94a3b8
-    );
-
-    lv_label_set_text(title, T(STR_PAGE_GASES));
-
-    lv_obj_align(
-        title,
-        LV_ALIGN_CENTER,
-        0,
-        -96
-    );
-
-    // Two 168-pixel gauges centered at x = -88 and +88.
-    lv_obj_t *left = plain(tile);
-
-    lv_obj_set_size(left, 176, 176);
-    lv_obj_align(left, LV_ALIGN_CENTER, -88, 14);
-
-    gauge_create(
-        &s_g_voc,
-        left,
-        168,
-        16,
-        &ui_font_48,
-        &ui_font_14
-    );
-
-    lv_obj_set_style_text_color(
-        s_g_voc.caption,
-        col(GAS_COL_VOC),
-        0
-    );
-
-    lv_obj_set_style_text_color(
-        s_g_voc.value,
-        col(GAS_COL_VOC),
-        0
-    );
-
-    lv_obj_t *right = plain(tile);
-
-    lv_obj_set_size(right, 176, 176);
-    lv_obj_align(right, LV_ALIGN_CENTER, 88, 14);
-
-    gauge_create(
-        &s_g_nox,
-        right,
-        168,
-        16,
-        &ui_font_48,
-        &ui_font_14
-    );
-
-    lv_obj_set_style_text_color(
-        s_g_nox.caption,
-        col(GAS_COL_NOX),
-        0
-    );
-
-    lv_obj_set_style_text_color(
-        s_g_nox.value,
-        col(GAS_COL_NOX),
-        0
-    );
-
-    lv_obj_t *hint = make_label(
-        tile,
-        &ui_font_14,
-        0x64748b
-    );
-
-    lv_label_set_text(hint, T(STR_GAS_HINT));
-
-    lv_obj_align(
-        hint,
-        LV_ALIGN_CENTER,
-        0,
-        118
-    );
-
-    // Keep the hint readable when the chart passes behind it.
-    lv_obj_set_style_bg_color(
-        hint,
-        col(0x000000),
-        0
-    );
-
-    lv_obj_set_style_bg_opa(
-        hint,
-        LV_OPA_COVER,
-        0
-    );
-
-    lv_obj_set_style_pad_hor(
-        hint,
-        6,
-        0
-    );
+    caption_text(cap, sizeof(cap), AIR_NOX, NULL);
+    readout_create(&s_gas_nox, tile, &ui_font_22, 100, 112, cap, NULL);
 }
 
-static void build_climate(lv_obj_t *tile) {
-    lv_obj_t *title = make_label(
-        tile,
-        &ui_font_16,
-        0x94a3b8
-    );
+// Environment: three rows, the name on the left and the reading with its unit
+// on the right. The note is there because the microphone number is not a
+// calibrated sound level and the screen must not pretend otherwise.
+static void build_environment(lv_obj_t *tile) {
+    page_title(tile, STR_PAGE_ENVIRONMENT);
 
-    lv_label_set_text(title, T(STR_PAGE_CLIMATE));
+    ring_create(tile);
 
-    lv_obj_align(
-        title,
-        LV_ALIGN_CENTER,
-        0,
-        -96
-    );
+    static const str_id_t names[3] = {
+        STR_LBL_TEMP, STR_LBL_HUM, STR_PAGE_NOISE,
+    };
 
-    s_cl_temp = make_label(
-        tile,
-        &ui_font_48,
-        0xf59e0b
-    );
+    for (int i = 0; i < 3; i++) {
+        const int y = -76 + i * 56;
 
-    lv_obj_align(
-        s_cl_temp,
-        LV_ALIGN_CENTER,
-        -88,
-        -40
-    );
+        lv_obj_t *name = make_label(tile, &ui_font_14, C_DIM);
 
-    s_cl_hum = make_label(
-        tile,
-        &ui_font_48,
-        0x38bdf8
-    );
+        lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_width(name, 170);
+        lv_label_set_text(name, T(names[i]));
+        lv_obj_align(name, LV_ALIGN_CENTER, -40, y);
 
-    lv_obj_align(
-        s_cl_hum,
-        LV_ALIGN_CENTER,
-        88,
-        -40
-    );
+        s_env_val[i] = make_label(tile, &ui_font_28, C_TEXT);
 
-    // Temperature and humidity use separate vertical axes.
-    chart_create(
-        &s_cl_chart,
-        &s_cl_ser,
-        tile,
-        430,
-        110,
-        0xf59e0b
-    );
+        lv_obj_set_style_text_align(s_env_val[i], LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_width(s_env_val[i], 170);
+        lv_label_set_text(s_env_val[i], "");
+        lv_obj_align(s_env_val[i], LV_ALIGN_CENTER, 40, y);
+    }
 
-    s_cl_ser_hum = chart_add_secondary(
-        s_cl_chart,
-        0x38bdf8
-    );
+    s_env_note = make_label(tile, &ui_font_14, C_FAINT);
 
-    lv_obj_align(
-        s_cl_chart,
-        LV_ALIGN_CENTER,
-        0,
-        70
-    );
+    lv_obj_set_style_text_align(s_env_note, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(s_env_note, T(STR_NOISE_NOTE));
+    lv_obj_align(s_env_note, LV_ALIGN_CENTER, 0, 110);
+}
+
+// History: one window of CO2 and PM2.5, each column a legend for the line it
+// describes, then the two series on one chart. An interval with no measurement
+// is left as a break in the line: nothing is drawn through it.
+static void build_history(lv_obj_t *tile) {
+    // Full bleed and below everything else on the page.
+    chart_create(&s_hist_chart, &s_hist_ser_co2, tile, 430, 84, C_NORMAL);
+    s_hist_ser_pm = chart_add_secondary(s_hist_chart, C_WARN);
+    lv_obj_align(s_hist_chart, LV_ALIGN_CENTER, 0, 94);
+
+    page_title(tile, STR_PAGE_HISTORY);
+
+    ring_create(tile);
+
+    s_hist_span = make_label(tile, &ui_font_14, C_DIM);
+    lv_obj_set_style_text_align(s_hist_span, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(s_hist_span, "");
+    lv_obj_align(s_hist_span, LV_ALIGN_CENTER, 0, -100);
+
+    static const uint32_t col_rgb[2] = {C_NORMAL, C_WARN};
+    static const air_metric_t cols[2] = {AIR_CO2, AIR_PM25};
+
+    for (int i = 0; i < 2; i++) {
+        const int x = (i == 0) ? -92 : 92;
+
+        char cap[40];
+
+        snprintf(cap, sizeof(cap), "%s %s", i18n_metric(cols[i]),
+                 T(STR_LBL_NOW));
+
+        lv_obj_t *name = make_label(tile, &ui_font_14, col_rgb[i]);
+
+        lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_text(name, cap);
+        lv_obj_align(name, LV_ALIGN_CENTER, x, -72);
+
+        s_hist_cur[i] = make_label(tile, &ui_font_28, C_TEXT);
+        lv_obj_set_style_text_align(s_hist_cur[i], LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_text(s_hist_cur[i], "");
+        lv_obj_align(s_hist_cur[i], LV_ALIGN_CENTER, x, -36);
+
+        s_hist_lo[i] = make_label(tile, &ui_font_14, C_FAINT);
+        lv_obj_set_style_text_align(s_hist_lo[i], LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_text(s_hist_lo[i], "");
+        lv_obj_align(s_hist_lo[i], LV_ALIGN_CENTER, x, -8);
+
+        s_hist_hi[i] = make_label(tile, &ui_font_14, C_FAINT);
+        lv_obj_set_style_text_align(s_hist_hi[i], LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_text(s_hist_hi[i], "");
+        lv_obj_align(s_hist_hi[i], LV_ALIGN_CENTER, x, 10);
+
+        // Where the window stands for this series: no data, partial or stale.
+        // Below the statistics and above the chart, so it is read with the
+        // number it describes.
+        s_hist_state[i] = make_label(tile, &ui_font_14, C_IDLE);
+        lv_obj_set_style_text_align(s_hist_state[i], LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_text(s_hist_state[i], "");
+        lv_obj_set_hidden(s_hist_state[i], true);
+        lv_obj_align(s_hist_state[i], LV_ALIGN_CENTER, x, 32);
+    }
+}
+
+// -----------------------------------------------------------------------------
+// System page
+// -----------------------------------------------------------------------------
+
+// The six subsystems the screen has room for. The names that are words are
+// localized; SEN66, Wi-Fi, MQTT and RTC are the names they are known by.
+static const diag_subsys_id_t SYS_IDS[SYS_ROW_COUNT] = {
+    DIAG_SUB_SEN66,
+    DIAG_SUB_MIC,
+    DIAG_SUB_AUDIO,
+    DIAG_SUB_WIFI,
+    DIAG_SUB_MQTT,
+    DIAG_SUB_RTC,
+};
+
+static const char *subsys_name(diag_subsys_id_t id) {
+    switch (id) {
+        case DIAG_SUB_MIC:   return T(STR_LBL_MIC);
+        case DIAG_SUB_AUDIO: return T(STR_LBL_AUDIO);
+        case DIAG_SUB_SEN66: return "SEN66";
+        case DIAG_SUB_WIFI:  return "Wi-Fi";
+        case DIAG_SUB_MQTT:  return "MQTT";
+        case DIAG_SUB_RTC:   return "RTC";
+        default:             return diag_subsys_label(id);
+    }
+}
+
+// The state as a word. Two of the availability values share one on purpose:
+// "not running here" and "deliberately off" are the same thing to the person
+// reading the screen, and inventing a distinction only the colour could carry
+// would be worse than not making it.
+static const char *avail_word(diag_avail_t avail) {
+    switch (avail) {
+        case DIAG_AVAIL_OK:          return T(STR_ST_OK);
+        case DIAG_AVAIL_DEGRADED:    return T(STR_ST_WARN);
+        case DIAG_AVAIL_UNAVAILABLE: return T(STR_ST_OFF);
+        case DIAG_AVAIL_DISABLED:    return T(STR_ST_OFF);
+        default:                     return T(STR_ST_NA);
+    }
+}
+
+// The colour only reinforces the word and the mark.
+static uint32_t avail_rgb(diag_avail_t avail) {
+    switch (avail) {
+        case DIAG_AVAIL_OK:          return C_NORMAL;
+        case DIAG_AVAIL_DEGRADED:    return C_WARN;
+        case DIAG_AVAIL_UNAVAILABLE: return C_IDLE;
+        case DIAG_AVAIL_DISABLED:    return C_IDLE;
+        default:                     return C_FAINT;
+    }
+}
+
+#define SYS_MARK 9
+
+// The mark is a real shape, so a row still reads with the colour gone: a filled
+// dot for ok, a hollow one for degraded, a dash for a subsystem that is not
+// running, and a faint hollow dot when the firmware does not report it at all.
+static void sys_mark_set(lv_obj_t *mark, diag_avail_t avail) {
+    if (mark == NULL) {
+        return;
+    }
+
+    switch (avail) {
+        case DIAG_AVAIL_OK:
+            lv_obj_set_size(mark, SYS_MARK, SYS_MARK);
+            lv_obj_set_style_radius(mark, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_border_width(mark, 0, 0);
+            lv_obj_set_style_bg_opa(mark, LV_OPA_COVER, 0);
+            bg_set_color(mark, C_NORMAL);
+            break;
+
+        case DIAG_AVAIL_DEGRADED:
+            lv_obj_set_size(mark, SYS_MARK, SYS_MARK);
+            lv_obj_set_style_radius(mark, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_opa(mark, LV_OPA_TRANSP, 0);
+            lv_obj_set_style_border_width(mark, 2, 0);
+            lv_obj_set_style_border_color(mark, col(C_WARN), 0);
+            break;
+
+        case DIAG_AVAIL_UNAVAILABLE:
+        case DIAG_AVAIL_DISABLED:
+            lv_obj_set_size(mark, SYS_MARK, 2);
+            lv_obj_set_style_radius(mark, 1, 0);
+            lv_obj_set_style_border_width(mark, 0, 0);
+            lv_obj_set_style_bg_opa(mark, LV_OPA_COVER, 0);
+            bg_set_color(mark, C_IDLE);
+            break;
+
+        default:
+            lv_obj_set_size(mark, SYS_MARK, SYS_MARK);
+            lv_obj_set_style_radius(mark, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_opa(mark, LV_OPA_TRANSP, 0);
+            lv_obj_set_style_border_width(mark, 2, 0);
+            lv_obj_set_style_border_color(mark, col(C_FAINT), 0);
+            break;
+    }
+}
+
+static void build_system(lv_obj_t *tile) {
+    page_title(tile, STR_PAGE_SYSTEM);
+
+    ring_create(tile);
+
+    for (int i = 0; i < SYS_ROW_COUNT; i++) {
+        const int y = -92 + i * 27;
+
+        sysrow_t *row = &s_sys_rows[i];
+
+        // -1 so the first refresh always paints the mark.
+        row->last = -1;
+
+        row->mark = plain(tile);
+        lv_obj_set_size(row->mark, SYS_MARK, SYS_MARK);
+        lv_obj_set_style_radius(row->mark, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(row->mark, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(row->mark, col(C_FAINT), 0);
+        lv_obj_align(row->mark, LV_ALIGN_CENTER, -116, y);
+
+        row->label = make_label(tile, &ui_font_14, C_TEXT);
+        lv_obj_set_style_text_align(row->label, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_width(row->label, 150);
+        lv_label_set_text(row->label, subsys_name(SYS_IDS[i]));
+        lv_obj_align(row->label, LV_ALIGN_CENTER, -22, y);
+
+        row->state = make_label(tile, &ui_font_14, C_FAINT);
+        lv_obj_set_style_text_align(row->state, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_width(row->state, 80);
+        lv_label_set_text(row->state, T(STR_ST_NA));
+        lv_obj_align(row->state, LV_ALIGN_CENTER, 84, y);
+    }
+
+    s_sys_version = make_label(tile, &ui_font_14, C_DIM);
+    lv_obj_set_style_text_align(s_sys_version, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(s_sys_version, "");
+    lv_obj_align(s_sys_version, LV_ALIGN_CENTER, 0, 76);
+
+    s_sys_mem = make_label(tile, &ui_font_14, C_FAINT);
+    lv_obj_set_style_text_align(s_sys_mem, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(s_sys_mem, "");
+    lv_obj_align(s_sys_mem, LV_ALIGN_CENTER, 0, 98);
+
+    s_sys_update = make_label(tile, &ui_font_14, C_FAINT);
+    lv_obj_set_style_text_align(s_sys_update, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(s_sys_update, "");
+    lv_obj_align(s_sys_update, LV_ALIGN_CENTER, 0, 120);
+}
+
+// Push the stored snapshot into the widgets. Every setter below is a no-op when
+// its value did not change, and the marks are only repainted when a state
+// actually moved, so a steady device redraws none of this.
+static void sys_refresh(void) {
+    if (s_sys_version == NULL) {
+        return;
+    }
+
+    for (int i = 0; i < SYS_ROW_COUNT; i++) {
+        const diag_avail_t avail = s_sys.sub[i];
+
+        if (s_sys_rows[i].last == (int8_t) avail) {
+            continue;
+        }
+
+        s_sys_rows[i].last = (int8_t) avail;
+
+        sys_mark_set(s_sys_rows[i].mark, avail);
+        label_set_text(s_sys_rows[i].state, avail_word(avail));
+        label_set_color(s_sys_rows[i].state, avail_rgb(avail));
+    }
+
+    char buf[96];
+    char heap[16];
+    char psram[16];
+
+    if (s_sys.have_heap) {
+        size_text(heap, sizeof(heap), s_sys.heap_free);
+    } else {
+        snprintf(heap, sizeof(heap), "--");
+    }
+
+    if (s_sys.have_psram) {
+        size_text(psram, sizeof(psram), s_sys.psram_free);
+    } else {
+        snprintf(psram, sizeof(psram), "--");
+    }
+
+    snprintf(buf, sizeof(buf), "%s  %s", s_sys.version, s_sys.slot);
+    label_set_text(s_sys_version, buf);
+
+    snprintf(buf, sizeof(buf), "%s %s  PSRAM %s", T(STR_LBL_HEAP), heap, psram);
+    label_set_text(s_sys_mem, buf);
+
+    if (s_sys.ota_busy) {
+        snprintf(buf, sizeof(buf), "%s %u%%", T(STR_LBL_UPDATE),
+                 (unsigned) s_sys.ota_percent);
+    } else {
+        snprintf(buf, sizeof(buf), "%s %s", T(STR_LBL_UPDATE),
+                 s_sys.ota_state[0] != '\0' ? s_sys.ota_state : "--");
+    }
+
+    label_set_text(s_sys_update, buf);
 }
 
 // -----------------------------------------------------------------------------
@@ -1078,7 +1392,7 @@ static void build_idle(lv_obj_t *scr) {
     s_idle_level = make_label(
         s_idle_panel,
         &ui_font_28,
-        0xffffff
+        C_TEXT
     );
 
     lv_obj_align(
@@ -1093,7 +1407,7 @@ static void build_idle(lv_obj_t *scr) {
     s_idle_noise_name = make_label(
         s_idle_panel,
         &ui_font_14,
-        0x64748b
+        C_DIM
     );
 
     lv_obj_align(
@@ -1106,7 +1420,7 @@ static void build_idle(lv_obj_t *scr) {
     s_idle_val[AIR_NOISE] = make_label(
         s_idle_panel,
         &ui_font_16,
-        0xffffff
+        C_TEXT
     );
 
     lv_obj_align(
@@ -1120,7 +1434,7 @@ static void build_idle(lv_obj_t *scr) {
     s_idle_ip = make_label(
         s_idle_panel,
         &ui_font_14,
-        0x475569
+        C_FAINT
     );
 
     lv_obj_set_style_text_align(
@@ -1149,7 +1463,7 @@ static void build_idle(lv_obj_t *scr) {
         lv_obj_t *name = make_label(
             s_idle_panel,
             &ui_font_14,
-            0x64748b
+            C_DIM
         );
 
         lv_obj_set_style_text_align(
@@ -1173,7 +1487,7 @@ static void build_idle(lv_obj_t *scr) {
         s_idle_val[order[i]] = make_label(
             s_idle_panel,
             &ui_font_22,
-            0xffffff
+            C_TEXT
         );
 
         lv_obj_set_style_text_align(
@@ -1192,73 +1506,15 @@ static void build_idle(lv_obj_t *scr) {
 }
 
 // -----------------------------------------------------------------------------
-// Noise page
-// -----------------------------------------------------------------------------
-
-static void build_noise(lv_obj_t *tile) {
-    chart_create(
-        &s_noise_chart,
-        &s_noise_ser,
-        tile,
-        430,
-        90,
-        0xfacc15
-    );
-
-    lv_obj_align(
-        s_noise_chart,
-        LV_ALIGN_CENTER,
-        0,
-        100
-    );
-
-    gauge_create(
-        &s_g_noise,
-        tile,
-        RING_D,
-        22,
-        &ui_font_48,
-        &ui_font_16
-    );
-
-    lv_obj_align(
-        s_g_noise.value,
-        LV_ALIGN_CENTER,
-        0,
-        -44
-    );
-
-    lv_obj_align(
-        s_g_noise.caption,
-        LV_ALIGN_CENTER,
-        0,
-        -96
-    );
-
-    s_noise_level = make_label(
-        tile,
-        &ui_font_22,
-        0xffffff
-    );
-
-    lv_obj_align(
-        s_noise_level,
-        LV_ALIGN_CENTER,
-        0,
-        26
-    );
-}
-
-// -----------------------------------------------------------------------------
 // Screen status and page indicators
 // -----------------------------------------------------------------------------
 
 static void build_chrome(lv_obj_t *scr) {
-    // Time and network information are placed inside the gauge ring.
+    // Time and network information sit above the ring, inside it.
     s_status_time = make_label(
         scr,
         &ui_font_16,
-        0xe2e8f0
+        C_TEXT
     );
 
     lv_obj_align(
@@ -1271,7 +1527,7 @@ static void build_chrome(lv_obj_t *scr) {
     s_status_net = make_label(
         scr,
         &ui_font_14,
-        0x475569
+        C_FAINT
     );
 
     lv_obj_align(
@@ -1284,7 +1540,7 @@ static void build_chrome(lv_obj_t *scr) {
     s_status_bat = make_label(
         scr,
         &ui_font_16,
-        0x94a3b8
+        C_DIM
     );
 
     lv_obj_align(
@@ -1297,7 +1553,7 @@ static void build_chrome(lv_obj_t *scr) {
     s_status_msg = make_label(
         scr,
         &ui_font_14,
-        0xfacc15
+        C_WARN
     );
 
     lv_obj_align(
@@ -1332,7 +1588,7 @@ static void build_chrome(lv_obj_t *scr) {
 
         lv_obj_set_style_bg_color(
             s_dots[i],
-            col(0x334155),
+            col(C_GRID),
             0
         );
 
@@ -1342,7 +1598,7 @@ static void build_chrome(lv_obj_t *scr) {
 }
 
 static void layout_dots(void) {
-    const int gap = 16;
+    const int gap = DOTS_GAP;
     const int x0 = -(s_cols - 1) * gap / 2;
 
     for (int c = 0; c < s_cols; c++) {
@@ -1354,7 +1610,7 @@ static void layout_dots(void) {
             dot,
             LV_ALIGN_BOTTOM_MID,
             x0 + c * gap,
-            -28
+            DOTS_BOTTOM
         );
     }
 }
@@ -1363,7 +1619,7 @@ static void update_dots(void) {
     for (int c = 0; c < s_cols; c++) {
         bg_set_color(
             s_dots[c],
-            c == s_cur_col ? 0xe2e8f0 : 0x334155
+            c == s_cur_col ? C_TEXT : C_GRID
         );
     }
 }
@@ -1543,28 +1799,28 @@ void ui_init(
         lv_obj_set_event_bubble(tile, true);
 
         switch (p) {
-            case PAGE_SUMMARY:
-                build_summary(tile);
+            case PAGE_OVERVIEW:
+                build_overview(tile);
                 break;
 
-            case PAGE_CO2:
-                build_co2(tile);
+            case PAGE_PARTICLES:
+                build_particles(tile);
                 break;
 
-            case PAGE_PM:
-                build_pm(tile);
+            case PAGE_GASES:
+                build_gases(tile);
                 break;
 
-            case PAGE_GAS:
-                build_gas(tile);
+            case PAGE_ENVIRONMENT:
+                build_environment(tile);
                 break;
 
-            case PAGE_CLIMATE:
-                build_climate(tile);
+            case PAGE_HISTORY:
+                build_history(tile);
                 break;
 
-            case PAGE_NOISE:
-                build_noise(tile);
+            case PAGE_SYSTEM:
+                build_system(tile);
                 break;
 
             default:
@@ -1575,7 +1831,7 @@ void ui_init(
         s_cols++;
     }
 
-    // An empty pages_mask must still produce a usable summary page.
+    // An empty pages_mask must still produce a usable page.
     if (s_cols == 0) {
         lv_obj_t *tile = lv_tileview_add_tile(
             s_tv,
@@ -1587,9 +1843,9 @@ void ui_init(
         lv_obj_set_scrollable(tile, false);
         lv_obj_set_event_bubble(tile, true);
 
-        build_summary(tile);
+        build_overview(tile);
 
-        s_page_col[PAGE_SUMMARY] = 0;
+        s_page_col[PAGE_OVERVIEW] = 0;
         s_cols = 1;
     }
 
@@ -1619,12 +1875,19 @@ void ui_update(const air_sample_t *sample) {
         return;
     }
 
-    char buf[48];
-    char buf2[16];
+    // One age for the whole sensor reading, because that is what the sample
+    // carries. Noise is deliberately outside it: the microphone is a separate
+    // subsystem, so a SEN66 that has gone quiet must never take the sound
+    // level down with it.
+    const bool stale = s_cfg.stale_after_s != 0 &&
+                       sample->age_s > (uint32_t) s_cfg.stale_after_s;
 
-    // Each metric is NAN when it is unavailable. This prevents stale values
-    // from being presented as current readings, while still letting a
-    // microphone-only sample show noise when the sensor is offline.
+    char text[48];
+    char small[16];
+
+    // Each metric is NAN when it is unavailable. That is what keeps a stale
+    // value from being presented as a current one, and what lets a
+    // microphone-only sample still show noise with the sensor offline.
     const float co2 = sample_value(sample, AIR_CO2);
     const float pm1 = sample_value(sample, AIR_PM1);
     const float pm25 = sample_value(sample, AIR_PM25);
@@ -1639,51 +1902,26 @@ void ui_update(const air_sample_t *sample) {
     if (s_idle_panel != NULL) {
         const air_level_t global_level = air_overall(sample);
 
-        label_set_text(
-            s_idle_level,
-            i18n_level(global_level)
-        );
+        label_set_text(s_idle_level, i18n_level(global_level));
+        label_set_color(s_idle_level, level_rgb(global_level));
 
         if (s_idle_noise_name != NULL) {
-            label_set_text(
-                s_idle_noise_name,
-                i18n_metric(AIR_NOISE)
-            );
+            label_set_text(s_idle_noise_name, i18n_metric(AIR_NOISE));
         }
 
-        label_set_color(
-            s_idle_level,
-            air_level_color(global_level)
-        );
-
+        // The individual readings stay neutral. The single state word above is
+        // the whole of what the classification says, and a colour on a value
+        // with no word beside it would be claiming something the screen cannot
+        // also say in words.
         for (int m = 0; m < AIR_METRIC_COUNT; m++) {
             if (s_idle_val[m] == NULL) {
                 continue;
             }
 
-            const float value = sample_value(
-                sample,
-                (air_metric_t) m
-            );
+            const float value = sample_value(sample, (air_metric_t) m);
 
-            fmt_value(
-                buf2,
-                sizeof(buf2),
-                (air_metric_t) m,
-                value
-            );
-
-            label_set_text(
-                s_idle_val[m],
-                buf2
-            );
-
-            label_set_color(
-                s_idle_val[m],
-                air_level_color(
-                    air_level((air_metric_t) m, value)
-                )
-            );
+            value_text(small, sizeof(small), (air_metric_t) m, value);
+            label_set_text(s_idle_val[m], small);
         }
     }
 
@@ -1693,364 +1931,247 @@ void ui_update(const air_sample_t *sample) {
         }
 
         switch (p) {
-            case PAGE_SUMMARY: {
-                const air_level_t level = air_overall(sample);
+            case PAGE_OVERVIEW: {
+                const air_level_t overall = air_overall(sample);
                 const air_metric_t driver = air_overall_driver(sample);
 
-                arc_set_color(
-                    s_g_summary.arc,
-                    air_level_color(level)
-                );
+                // The ring, the number inside it and the word under it all
+                // describe the whole sample; CO2 is the number because it is
+                // the metric the classification follows most often, and the
+                // pointer reads the whole sample's level.
+                scale_set(&s_ov_ring, AIR_CO2, co2, overall, stale,
+                          level_fraction(overall));
 
-                // The summary gauge represents overall air quality.
-                lv_arc_set_value(
-                    s_g_summary.arc,
-                    level == AIR_LVL_UNKNOWN ? 0 : 1000
-                );
+                if (stale || !isfinite(co2)) {
+                    // A reading from minutes ago must not be turned into
+                    // advice, and the ring already says it is not current.
+                    label_set_text(s_ov_sub, "");
+                } else if (overall == AIR_LVL_UNKNOWN) {
+                    label_set_text(s_ov_sub, T(STR_WAITING));
+                    label_set_color(s_ov_sub, C_IDLE);
+                } else if (overall == AIR_LVL_GOOD) {
+                    label_set_text(s_ov_sub, T(STR_ALL_OK));
+                    label_set_color(s_ov_sub, C_DIM);
+                } else {
+                    /*
+                     * "Ventilate" is only advice when opening a window can act
+                     * on the metric that is driving the level: CO2 and VOC are
+                     * what the room itself produces. High PM2.5 or NOx usually
+                     * comes from outside, so the line names the driver instead
+                     * of telling the user to do something that may not help.
+                     * The bands are the classification's own; nothing here
+                     * invents a threshold.
+                     */
+                    const bool ventilate =
+                            (driver == AIR_CO2 || driver == AIR_VOC) &&
+                            overall >= AIR_LVL_MODERATE;
 
-                label_set_text(
-                    s_sum_center,
-                    i18n_level(level)
-                );
+                    if (ventilate) {
+                        snprintf(text, sizeof(text), "%s: %s",
+                                 T(STR_ADV_VENTILATE), i18n_metric(driver));
+                    } else if (driver != AIR_METRIC_UNKNOWN) {
+                        snprintf(text, sizeof(text), T(STR_DRIVEN_BY),
+                                 i18n_metric(driver));
+                    } else {
+                        text[0] = '\0';
+                    }
 
-                label_set_color(
-                    s_sum_center,
-                    air_level_color(level)
-                );
-
-                if (level == AIR_LVL_UNKNOWN) {
-                    label_set_text(
-                        s_sum_sub,
-                        T(STR_WAITING)
-                    );
-                } else if (level == AIR_LVL_GOOD) {
-                    label_set_text(
-                        s_sum_sub,
-                        T(STR_ALL_OK)
-                    );
-                } else if (driver != AIR_METRIC_UNKNOWN) {
-                    snprintf(
-                        buf,
-                        sizeof(buf),
-                        T(STR_DRIVEN_BY),
-                        i18n_metric(driver)
-                    );
-
-                    label_set_text(
-                        s_sum_sub,
-                        buf
-                    );
+                    label_set_text(s_ov_sub, text);
+                    label_set_color(s_ov_sub, ventilate ? C_WARN : C_DIM);
                 }
 
-                static const air_metric_t mini[4] = {
-                    AIR_CO2,
-                    AIR_PM25,
-                    AIR_TEMP,
-                    AIR_HUM
+                static const air_metric_t sec[3] = {
+                    AIR_PM25, AIR_TEMP, AIR_HUM,
                 };
-
-                for (int i = 0; i < 4; i++) {
-                    const air_metric_t metric = mini[i];
-                    const float value = sample_value(sample, metric);
-
-                    const char *label =
-                            (metric == AIR_TEMP)
-                                ? T(STR_LBL_TEMP)
-                                : (metric == AIR_HUM)
-                                      ? T(STR_LBL_HUM)
-                                      : i18n_metric(metric);
-
-                    snprintf(
-                        buf,
-                        sizeof(buf),
-                        "%s %s",
-                        label,
-                        air_metric_unit_ui(metric)
-                    );
-
-                    label_set_text(
-                        s_sum_name[i],
-                        buf
-                    );
-
-                    fmt_value(
-                        buf2,
-                        sizeof(buf2),
-                        metric,
-                        value
-                    );
-
-                    label_set_text(
-                        s_sum_val[i],
-                        buf2
-                    );
-
-                    label_set_color(
-                        s_sum_val[i],
-                        air_level_color(
-                            air_level(metric, value)
-                        )
-                    );
-                }
-
-                break;
-            }
-
-            case PAGE_CO2: {
-                gauge_update(
-                    &s_g_co2,
-                    AIR_CO2,
-                    co2
-                );
-
-                lv_obj_align(
-                    s_g_co2.value,
-                    LV_ALIGN_CENTER,
-                    0,
-                    -44
-                );
-
-                lv_obj_align_to(
-                    s_g_co2.unit,
-                    s_g_co2.value,
-                    LV_ALIGN_OUT_BOTTOM_MID,
-                    0,
-                    2
-                );
-
-                const air_level_t level = air_level(AIR_CO2, co2);
-
-                label_set_text(
-                    s_co2_level,
-                    i18n_level(level)
-                );
-
-                label_set_color(
-                    s_co2_level,
-                    air_level_color(level)
-                );
-
-                chart_refresh(
-                    s_co2_chart,
-                    s_co2_ser,
-                    AIR_CO2
-                );
-
-                break;
-            }
-
-            case PAGE_NOISE: {
-                gauge_update(
-                    &s_g_noise,
-                    AIR_NOISE,
-                    noise
-                );
-
-                lv_obj_align(
-                    s_g_noise.value,
-                    LV_ALIGN_CENTER,
-                    0,
-                    -44
-                );
-
-                lv_obj_align_to(
-                    s_g_noise.unit,
-                    s_g_noise.value,
-                    LV_ALIGN_OUT_BOTTOM_MID,
-                    0,
-                    2
-                );
-
-                const air_level_t level = air_level(AIR_NOISE, noise);
-
-                label_set_text(
-                    s_noise_level,
-                    i18n_level(level)
-                );
-
-                label_set_color(
-                    s_noise_level,
-                    air_level_color(level)
-                );
-
-                chart_refresh(
-                    s_noise_chart,
-                    s_noise_ser,
-                    AIR_NOISE
-                );
-
-                break;
-            }
-
-            case PAGE_PM: {
-                gauge_update(
-                    &s_g_pm,
-                    AIR_PM25,
-                    pm25
-                );
-
-                lv_obj_align(
-                    s_g_pm.value,
-                    LV_ALIGN_CENTER,
-                    0,
-                    -48
-                );
-
-                lv_obj_align_to(
-                    s_g_pm.unit,
-                    s_g_pm.value,
-                    LV_ALIGN_OUT_BOTTOM_MID,
-                    0,
-                    2
-                );
-
-                const air_level_t level = air_level(AIR_PM25, pm25);
-
-                label_set_text(
-                    s_pm_level,
-                    i18n_level(level)
-                );
-
-                label_set_color(
-                    s_pm_level,
-                    air_level_color(level)
-                );
-
-                chart_refresh(
-                    s_pm_chart,
-                    s_pm_ser,
-                    AIR_PM25
-                );
-
-                static const air_metric_t others[3] = {
-                    AIR_PM1,
-                    AIR_PM4,
-                    AIR_PM10
-                };
+                const float values[3] = {pm25, temp, hum};
 
                 for (int i = 0; i < 3; i++) {
-                    const air_metric_t metric = others[i];
-
-                    const float value =
-                            metric == AIR_PM1 ? pm1 : metric == AIR_PM4 ? pm4 : pm10;
-
-                    label_set_text(
-                        s_pm_name[i],
-                        i18n_metric(metric)
-                    );
-
-                    fmt_value(
-                        buf2,
-                        sizeof(buf2),
-                        metric,
-                        value
-                    );
-
-                    label_set_text(
-                        s_pm_val[i],
-                        buf2
-                    );
-
-                    label_set_color(
-                        s_pm_val[i],
-                        air_level_color(
-                            air_level(metric, value)
-                        )
-                    );
+                    value_text(text, sizeof(text), sec[i], values[i]);
+                    readout_set(&s_ov_sec[i], text,
+                                value_rgb(values[i], stale));
                 }
 
                 break;
             }
 
-            case PAGE_GAS: {
-                gauge_update(
-                    &s_g_voc,
-                    AIR_VOC,
-                    voc
-                );
+            case PAGE_PARTICLES: {
+                scale_set(&s_pm_ring, AIR_PM25, pm25,
+                          air_level(AIR_PM25, pm25), stale,
+                          scale_fraction(AIR_PM25, pm25));
 
-                gauge_update(
-                    &s_g_nox,
-                    AIR_NOX,
-                    nox
-                );
+                static const air_metric_t other[3] = {
+                    AIR_PM1, AIR_PM4, AIR_PM10,
+                };
+                const float values[3] = {pm1, pm4, pm10};
 
-                chart_refresh_axis(
-                    s_gas_chart,
-                    s_gas_ser_voc,
-                    AIR_VOC,
-                    LV_CHART_AXIS_PRIMARY_Y
-                );
-
-                chart_refresh_axis(
-                    s_gas_chart,
-                    s_gas_ser_nox,
-                    AIR_NOX,
-                    LV_CHART_AXIS_SECONDARY_Y
-                );
+                for (int i = 0; i < 3; i++) {
+                    value_text(text, sizeof(text), other[i], values[i]);
+                    readout_set(&s_pm_other[i], text,
+                                value_rgb(values[i], stale));
+                }
 
                 break;
             }
 
-            case PAGE_CLIMATE: {
-                fmt_value(
-                    buf2,
-                    sizeof(buf2),
-                    AIR_TEMP,
-                    temp
-                );
+            case PAGE_GASES: {
+                scale_set(&s_gas_co2, AIR_CO2, co2,
+                          air_level(AIR_CO2, co2), stale,
+                          scale_fraction(AIR_CO2, co2));
 
-                snprintf(
-                    buf,
-                    sizeof(buf),
-                    "%s C",
-                    buf2
-                );
+                value_text(text, sizeof(text), AIR_VOC, voc);
+                readout_set(&s_gas_voc, text, value_rgb(voc, stale));
 
-                label_set_text(
-                    s_cl_temp,
-                    buf
-                );
+                value_text(text, sizeof(text), AIR_NOX, nox);
+                readout_set(&s_gas_nox, text, value_rgb(nox, stale));
 
-                fmt_value(
-                    buf2,
-                    sizeof(buf2),
-                    AIR_HUM,
-                    hum
-                );
+                break;
+            }
 
-                snprintf(
-                    buf,
-                    sizeof(buf),
-                    "%s %%",
-                    buf2
-                );
+            case PAGE_ENVIRONMENT: {
+                static const air_metric_t rows[3] = {
+                    AIR_TEMP, AIR_HUM, AIR_NOISE,
+                };
+                const float values[3] = {temp, hum, noise};
 
-                label_set_text(
-                    s_cl_hum,
-                    buf
-                );
+                for (int i = 0; i < 3; i++) {
+                    value_text(small, sizeof(small), rows[i], values[i]);
 
-                chart_refresh_axis(
-                    s_cl_chart,
-                    s_cl_ser,
-                    AIR_TEMP,
-                    LV_CHART_AXIS_PRIMARY_Y
-                );
+                    const char *unit = air_metric_unit_ui(rows[i]);
 
-                chart_refresh_axis(
-                    s_cl_chart,
-                    s_cl_ser_hum,
-                    AIR_HUM,
-                    LV_CHART_AXIS_SECONDARY_Y
-                );
+                    if (isfinite(values[i]) && unit[0] != '\0') {
+                        snprintf(text, sizeof(text), "%s %s", small, unit);
+                    } else {
+                        snprintf(text, sizeof(text), "%s", small);
+                    }
+
+                    label_set_text(s_env_val[i], text);
+
+                    // The sensor's age says nothing about the microphone: the
+                    // sound level is a separate subsystem and is current or not
+                    // on its own.
+                    const bool row_stale =
+                            (rows[i] != AIR_NOISE) && stale;
+
+                    label_set_color(s_env_val[i],
+                                    value_rgb(values[i], row_stale));
+                }
+
+                break;
+            }
+
+            case PAGE_HISTORY: {
+                snprintf(text, sizeof(text), "%u %s",
+                         (unsigned) s_cfg.chart_span_min, T(STR_LBL_MIN));
+                label_set_text(s_hist_span, text);
+
+                // Both series come from the same history window; a slot with no
+                // measurement stays a break in the line. The refresh returns
+                // how many points of the window are actually filled, which is
+                // what the state word below is derived from.
+                const int valid_co2 =
+                        chart_refresh(s_hist_chart, s_hist_ser_co2, AIR_CO2);
+                const int valid_pm =
+                        chart_refresh_axis(s_hist_chart, s_hist_ser_pm,
+                                           AIR_PM25,
+                                           LV_CHART_AXIS_SECONDARY_Y);
+
+                static const air_metric_t cols[2] = {
+                    AIR_CO2, AIR_PM25,
+                };
+                const float now[2] = {co2, pm25};
+                const int valid[2] = {valid_co2, valid_pm};
+                const uint32_t span = (uint32_t) s_cfg.chart_span_min * 60U;
+
+                for (int i = 0; i < 2; i++) {
+                    value_text(text, sizeof(text), cols[i], now[i]);
+                    label_set_text(s_hist_cur[i], text);
+
+                    float lo;
+                    float hi;
+
+                    if (s_hist != NULL &&
+                        air_history_range(s_hist, cols[i], span, &lo, &hi) &&
+                        isfinite(lo) && isfinite(hi)) {
+                        char lo_text[16];
+                        char hi_text[16];
+
+                        value_text(lo_text, sizeof(lo_text), cols[i], lo);
+                        value_text(hi_text, sizeof(hi_text), cols[i], hi);
+
+                        snprintf(text, sizeof(text), "%s %s",
+                                 T(STR_LBL_LO), lo_text);
+                        label_set_text(s_hist_lo[i], text);
+
+                        snprintf(text, sizeof(text), "%s %s",
+                                 T(STR_LBL_HI), hi_text);
+                        label_set_text(s_hist_hi[i], text);
+                    } else {
+                        // No valid slot in the window: say so rather than
+                        // drawing an extreme that does not exist. A missing
+                        // measurement never becomes a zero.
+                        label_set_text(s_hist_lo[i], "--");
+                        label_set_text(s_hist_hi[i], "--");
+                    }
+
+                    // The window state for this series, on its own: CO2 and
+                    // PM2.5 can have different gaps, so a page-wide verdict
+                    // would be wrong for at least one of them.
+                    hist_state_set(i, valid[i], now[i], stale);
+                }
 
                 break;
             }
 
             default:
+                // The system page is driven by ui_set_system(), not by the
+                // measurements.
                 break;
         }
+    }
+}
+
+// Subsystem health for the system page. The snapshot is copied field by field
+// into what the screen shows and then dropped: the caller keeps ownership, and
+// nothing here is stored that the page cannot display.
+void ui_set_system(const diag_snapshot_t *snap) {
+    if (snap == NULL) {
+        // "The firmware does not report these" is not the same as "they are
+        // broken", and the page shows the difference.
+        for (int i = 0; i < SYS_ROW_COUNT; i++) {
+            s_sys.sub[i] = DIAG_AVAIL_UNKNOWN;
+        }
+
+        s_sys.have_heap = false;
+        s_sys.heap_free = 0;
+        s_sys.have_psram = false;
+        s_sys.psram_free = 0;
+        s_sys.version[0] = '\0';
+        s_sys.slot[0] = '\0';
+        s_sys.ota_state[0] = '\0';
+        s_sys.ota_busy = false;
+        s_sys.ota_percent = 0;
+    } else {
+        for (int i = 0; i < SYS_ROW_COUNT; i++) {
+            s_sys.sub[i] = snap->subsys[SYS_IDS[i]].avail;
+        }
+
+        s_sys.have_heap = snap->have_heap;
+        s_sys.heap_free = snap->heap_free;
+        s_sys.have_psram = snap->have_psram_heap;
+        s_sys.psram_free = snap->psram_free;
+
+        snprintf(s_sys.version, sizeof(s_sys.version), "%s", snap->version);
+        snprintf(s_sys.slot, sizeof(s_sys.slot), "%s", snap->running_slot);
+        snprintf(s_sys.ota_state, sizeof(s_sys.ota_state), "%s",
+                 snap->ota_state);
+
+        s_sys.ota_busy = snap->ota_busy;
+        s_sys.ota_percent = snap->ota_percent;
+    }
+
+    // The page may not have been built (its bit can be off in pages_mask).
+    if (s_page_col[PAGE_SYSTEM] >= 0) {
+        sys_refresh();
     }
 }
 
@@ -2093,8 +2214,8 @@ void ui_set_status(
     label_set_color(
         s_status_net,
         wifi
-                ? (mqtt ? 0x22c55e : 0x94a3b8)
-                : 0x64748b
+                ? (mqtt ? C_NORMAL : C_DIM)
+                : C_FAINT
     );
 
     label_set_text(
@@ -2146,12 +2267,12 @@ void ui_set_status(
 
     const uint32_t color =
             charging
-                ? 0x22c55e
+                ? C_NORMAL
                 : bat_pct < 12
-                      ? 0xef4444
+                      ? C_CRIT
                       : bat_pct < 30
-                            ? 0xf97316
-                            : 0x94a3b8;
+                            ? C_WARN
+                            : C_DIM;
 
     label_set_color(
         s_status_bat,

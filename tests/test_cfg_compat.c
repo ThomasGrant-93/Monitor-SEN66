@@ -6,9 +6,14 @@
  * these cases are checked without a board and without NVS.
  *
  * What is NOT here: the NVS read itself, the field-by-field migration of a
- * legacy blob (settings.c: page mask 0x1F and the night-brightness -> dim
- * percentage derivation) and the fact that NVS is never erased. Those need the
- * flash; the recipes for checking them by hand are in CLAUDE.md.
+ * legacy blob (settings.c: the night-brightness -> dim percentage derivation)
+ * and the fact that NVS is never erased. Those need the flash; the recipes for
+ * checking them by hand are in CLAUDE.md.
+ *
+ * The page-mask translation that used to be a one-line special case in
+ * settings.c IS here: it is pure, and it is the part most likely to be got
+ * silently wrong, so it is tested exhaustively (all 64 stored values in, all
+ * 64 current values out).
  */
 
 #include <stdbool.h>
@@ -118,6 +123,178 @@ static void test_schema(void) {
     }
 }
 
+/* ------------------------------------------------------------ page mask ---
+ *
+ * The mask changed meaning when the display was redesigned, without a schema
+ * bump and without a longer blob. These tests pin the exact translation and,
+ * more importantly, the two promises that make it safe:
+ *
+ *   1. every measurement a legacy mask selected is still reachable, and
+ *   2. the load/save cycle is stable, so the translation cannot stack up.
+ *
+ * The expected mapping is written out here independently of the
+ * implementation, so a wrong implementation fails the test rather than
+ * agreeing with itself.
+ */
+
+#define VIS_OVERVIEW    0x01U
+#define VIS_PARTICLES   0x02U
+#define VIS_GASES       0x04U
+#define VIS_ENVIRONMENT 0x08U
+#define VIS_HISTORY     0x10U
+#define VIS_SYSTEM      0x20U
+#define VIS_ALL         0x3FU
+
+#define LEGACY_PM       0x04U
+
+// Stored bit i -> the current-layout page that must carry its measurement.
+static const uint8_t LEGACY_TO_VISIBLE[6] = {
+    VIS_OVERVIEW,    // 0 summary
+    VIS_HISTORY,     // 1 CO2      -> the CO2 number and its trend
+    VIS_PARTICLES,   // 2 PM
+    VIS_GASES,       // 3 gas      -> VOC and NOx indices
+    VIS_ENVIRONMENT, // 4 climate
+    VIS_ENVIRONMENT, // 5 noise
+};
+
+static void test_page_mask_basics(void) {
+    printf("page mask: defaults and fallbacks\n");
+
+    // Out of the box every page is visible, and that has to be true in both
+    // directions or the first save would change what the panel shows.
+    CHECK(cfg_page_mask_decode(VIS_ALL) == VIS_ALL, "all pages decode to all");
+    CHECK(cfg_page_mask_encode(VIS_ALL) == VIS_ALL, "all pages encode to all");
+    CHECK(cfg_page_mask_decode(cfg_page_mask_encode(VIS_ALL)) == VIS_ALL,
+          "and that value is a fixed point");
+
+    // The five-page era stored 0x1F for "everything"; the loader used to
+    // special-case it. It must still come out as every page.
+    CHECK(cfg_page_mask_decode(0x1FU) == VIS_ALL, "the legacy all-pages mask");
+
+    // The established fallback: an empty mask means every page, not none, and
+    // the check has to happen before the translation (afterwards the always
+    // available page would make the value non-zero and nothing would fire).
+    CHECK(cfg_page_mask_decode(0x00U) == VIS_ALL, "an empty mask means all");
+
+    // Bits the layout does not have are not a page count: they are masked off.
+    CHECK(cfg_page_mask_decode(0xFFU) == cfg_page_mask_decode(VIS_ALL),
+          "bits above the page count are ignored on load");
+    CHECK(cfg_page_mask_encode(0xFFU) == cfg_page_mask_encode(VIS_ALL),
+          "and on save");
+}
+
+static void test_page_mask_individual_bits(void) {
+    printf("page mask: one legacy bit at a time\n");
+
+    // A saved selection of a single measurement must open the page that has it.
+    static const struct {
+        uint8_t stored;
+        uint8_t visible;
+        const char *what;
+    } cases[] = {
+        {0x01U, VIS_OVERVIEW, "summary -> overview"},
+        {0x02U, VIS_HISTORY, "CO2 -> history"},
+        {0x04U, VIS_PARTICLES, "PM -> particles"},
+        {0x08U, VIS_GASES, "gas -> gases"},
+        {0x10U, VIS_ENVIRONMENT, "climate -> environment"},
+        {0x20U, VIS_ENVIRONMENT, "noise -> environment"},
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        CHECK(cfg_page_mask_decode(cases[i].stored) ==
+              (uint8_t) (cases[i].visible | VIS_SYSTEM),
+              "%s (and system)", cases[i].what);
+    }
+
+    // Merged destinations: two stored bits that land on the same page do not
+    // produce anything extra.
+    CHECK(cfg_page_mask_decode(0x10U | 0x20U) == (VIS_ENVIRONMENT | VIS_SYSTEM),
+          "climate and noise together are one environment page");
+    CHECK(cfg_page_mask_decode(0x01U | 0x02U | 0x04U | 0x08U | 0x10U) ==
+          VIS_ALL, "everything but noise, plus the always-available pages");
+}
+
+static void test_page_mask_reachability(void) {
+    printf("page mask: every legacy selection stays reachable\n");
+
+    for (unsigned stored = 0; stored < 64U; stored++) {
+        const uint8_t visible = cfg_page_mask_decode((uint8_t) stored);
+
+        CHECK(visible != 0U, "stored 0x%02X shows at least one page", stored);
+        CHECK((visible & ~VIS_ALL) == 0U,
+              "stored 0x%02X stays inside the page count", stored);
+
+        // The always-available page, and the one measurement rule: whatever the
+        // legacy mask selected, its measurement is on a page that is visible.
+        CHECK((visible & VIS_SYSTEM) != 0U,
+              "stored 0x%02X keeps the system page", stored);
+
+        for (unsigned bit = 0; bit < 6U; bit++) {
+            if ((stored & (1U << bit)) == 0U) {
+                continue;
+            }
+
+            CHECK((visible & LEGACY_TO_VISIBLE[bit]) != 0U,
+                  "stored 0x%02X bit %u is still reachable",
+                  stored, bit);
+        }
+    }
+}
+
+static void test_page_mask_round_trip(void) {
+    printf("page mask: what the web panel writes comes back\n");
+
+    for (unsigned visible = 0; visible < 64U; visible++) {
+        const uint8_t stored = cfg_page_mask_encode((uint8_t) visible);
+        const uint8_t back = cfg_page_mask_decode(stored);
+
+        // Nothing the panel asked for may be dropped by the round trip. The
+        // only thing the translation adds back is the page that has no stored
+        // bit, and it can only ever ADD: a mask cannot lose a page it selected.
+        CHECK((back & visible) == visible,
+              "visible 0x%02X survives the round trip (got 0x%02X)",
+              visible, back);
+
+        // The same statement, exactly: only the system page is forced on.
+        const uint8_t expected =
+                ((visible & 0x1FU) != 0U)
+                    ? (uint8_t) ((visible & 0x1FU) | VIS_SYSTEM)
+                    : VIS_ALL;
+
+        CHECK(back == expected,
+              "visible 0x%02X decodes to 0x%02X (got 0x%02X)",
+              visible, expected, back);
+    }
+}
+
+static void test_page_mask_load_save_cycle(void) {
+    printf("page mask: load then save then load is stable\n");
+
+    // The property that matters in the field: settings_load() decodes and
+    // settings_save() encodes, so a boot/save/boot cycle must land on the same
+    // visible set. Decode(Encode(Decode(x))) == Decode(x) for every stored x.
+    for (unsigned stored = 0; stored < 64U; stored++) {
+        const uint8_t visible = cfg_page_mask_decode((uint8_t) stored);
+        const uint8_t resaved = cfg_page_mask_encode(visible);
+        const uint8_t reloaded = cfg_page_mask_decode(resaved);
+
+        CHECK(reloaded == visible,
+              "stored 0x%02X is stable across a save (got 0x%02X)",
+              stored, reloaded);
+    }
+
+    // Concretely, the two cases that a user will actually hit.
+    // All pages: saved, then read by an older firmware, is still every page
+    // (this is the value that firmware's own five-page migration expects).
+    CHECK(cfg_page_mask_encode(VIS_ALL) == VIS_ALL,
+          "saving every page keeps the legacy all-pages value");
+    // A selective mask lands on the legacy bit that means the same measurement.
+    CHECK(cfg_page_mask_encode(VIS_PARTICLES | VIS_SYSTEM) == LEGACY_PM,
+          "particles is saved on its legacy bit");
+    CHECK(cfg_page_mask_encode(VIS_HISTORY | VIS_SYSTEM) == 0x02U,
+          "history is saved on the legacy CO2 bit");
+}
+
 static void test_texts(void) {
     printf("config: keys and sentences\n");
 
@@ -149,6 +326,11 @@ int main(void) {
     test_newer_blob();
     test_schema();
     test_texts();
+    test_page_mask_basics();
+    test_page_mask_individual_bits();
+    test_page_mask_reachability();
+    test_page_mask_round_trip();
+    test_page_mask_load_save_cycle();
 
     printf("%d checks, %d failures\n", s_checks, s_failures);
 

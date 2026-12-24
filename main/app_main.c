@@ -66,6 +66,10 @@ static const char *TAG = "app";
 #define SENSOR_POLL_PERIOD_MS     500U
 #define SENSOR_COMMAND_QUEUE_LEN  4U
 
+// How often the System page's diagnostics snapshot is refilled. See the comment
+// in ui_timer_cb.
+#define SYS_SNAPSHOT_PERIOD_S     5U
+
 #define VALID_EPOCH_MIN           ((time_t)1700000000)
 
 /* -------------------------------------------------------------------------- */
@@ -107,6 +111,25 @@ static bool state_snapshot(app_state_t *out) {
 
     *out = s_state;
     xSemaphoreGive(s_state_lock);
+
+    /*
+     * The age of the reading is a property of the moment it is read, not of
+     * the moment it was stored: s_state.sample.age_s is always zero, because a
+     * fresh sample is cleared before it is filled and the SEN66 read does not
+     * stamp it. Computing it here -- the one place that has both the lock and
+     * the clock -- is what makes the screen's "stale" marker, the status line
+     * and the web panel agree on one number instead of three.
+     *
+     * Only the SEN66 stamps last_read_us. A noise reading deliberately does
+     * not: the microphone is a separate subsystem, and its own availability is
+     * expressed by mic_level_dbfs() returning NAN when no window arrives.
+     */
+    if (s_state.last_read_us > 0) {
+        const int64_t age_us = esp_timer_get_time() - out->last_read_us;
+
+        out->sample.age_s = age_us > 0 ? (uint32_t) (age_us / 1000000LL) : 0U;
+    }
+
     return true;
 }
 
@@ -984,7 +1007,7 @@ static void status_message(char *buffer, size_t length) {
 
     app_state_t state;
     if (!state_snapshot(&state)) {
-        strlcpy(buffer, "State unavailable", length);
+        strlcpy(buffer, T(STR_ST_UNAVAILABLE), length);
         return;
     }
 
@@ -996,7 +1019,7 @@ static void status_message(char *buffer, size_t length) {
     if (!state.sensor_ok) {
         snprintf(buffer, length, "%s", T(STR_NO_SENSOR));
     } else if (!state.measuring) {
-        strlcpy(buffer, "Measurement stopped", length);
+        strlcpy(buffer, T(STR_MEAS_STOPPED), length);
     } else if (!state.had_reading) {
         snprintf(buffer, length, "%s", T(STR_WARMING));
     } else if (age_s > SAMPLE_STALE_S) {
@@ -1165,6 +1188,33 @@ static void ui_timer_cb(lv_timer_t *timer) {
     net_last = ns;
     mqtt_known = true;
     mqtt_last = mq;
+
+    // The System page reads the same snapshot the support bundle is built from,
+    // so the panel and the web panel cannot disagree.
+    //
+    // diag_collect() mutates nothing, but it is not non-blocking: two of the
+    // accessors it reads wait on a mutex with an infinite timeout, and the
+    // holders can take about a second (the sensor task recovering a SEN66 that
+    // stopped answering; the web task committing settings to NVS). It also
+    // reads the PMU, although a two-second cache usually spares the I2C. See
+    // diag.h for the measured detail.
+    //
+    // It runs here rather than in the sensor task on purpose: the power and
+    // care debug structs it reads are owned by this task, and moving the call
+    // would turn those into cross-task reads, which the UI's own invariant
+    // forbids. The cost is bounded and taken at 0.2 Hz, not per frame.
+    //
+    // The snapshot lives here rather than on the stack: this is the LVGL task,
+    // whose stack is sized for rendering, not for a kilobyte struct.
+    static diag_snapshot_t sys_snap;
+    static uint8_t sys_ticks;
+
+    if (sys_ticks == 0U) {
+        diag_collect(&sys_snap);
+        ui_set_system(&sys_snap);
+    }
+
+    sys_ticks = (uint8_t) ((sys_ticks + 1U) % SYS_SNAPSHOT_PERIOD_S);
 
     ui_set_status(time_string, ns == NET_CONNECTED, mq, message, battery_percent,
                   charging);
@@ -1377,6 +1427,11 @@ void app_main(void) {
         .dim_brightness_percent = cfg.dim_brightness_percent,
         .care_enabled = cfg.oled_care_enabled,
         .care_shift_interval_s = cfg.pixel_shift_interval_s,
+
+        // The same window the sensor task uses to declare a measurement too old
+        // to publish. The screen and the MQTT payload then agree on what
+        // "current" means.
+        .stale_after_s = SAMPLE_STALE_S,
     };
 
     lvgl_port_lock(0);

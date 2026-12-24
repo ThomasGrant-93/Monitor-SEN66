@@ -27,7 +27,7 @@ static const char *const TBL[STR_COUNT][LANG_COUNT] = {
     },
     [STR_NO_SENSOR] = {
         "sin sensor - revisa el I2C", "no sensor - check I2C",
-        "kein Sensor - I2C prüfen", "нет датчика — проверьте I2C"
+        "kein Sensor - I2C prüfen", "нет датчика - проверьте I2C"
     },
     [STR_WARMING] = {
         "sensor calentando", "sensor warming up",
@@ -42,8 +42,47 @@ static const char *const TBL[STR_COUNT][LANG_COUNT] = {
         "настройте по адресу %s"
     },
     [STR_NO_WIFI] = {"sin wifi", "no wifi", "kein WLAN", "нет Wi-Fi"},
+    [STR_ST_UNAVAILABLE] = {
+        "estado no disponible", "state unavailable", "Status nicht verfügbar",
+        "нет данных о состоянии"
+    },
+    [STR_MEAS_STOPPED] = {
+        "medicion parada", "measurement stopped", "Messung gestoppt",
+        "измерение остановлено"
+    },
     [STR_LBL_TEMP] = {"Temp", "Temp", "Temp", "Темп."},
     [STR_LBL_HUM] = {"Humedad", "Humidity", "Feuchte", "Влажность"},
+    [STR_PAGE_OVERVIEW] = {"Resumen", "Overview", "Übersicht", "Обзор"},
+    [STR_PAGE_PARTICLES] = {"Particulas", "Particles", "Partikel", "Частицы"},
+    [STR_PAGE_ENVIRONMENT] = {"Entorno", "Environment", "Umgebung", "Среда"},
+    [STR_PAGE_HISTORY] = {"Historial", "History", "Verlauf", "История"},
+    [STR_PAGE_SYSTEM] = {"Sistema", "System", "System", "Система"},
+    [STR_ADV_VENTILATE] = {"ventilar", "ventilate", "lüften", "проветрить"},
+    [STR_NOISE_NOTE] = {
+        "nivel indicativo, no calibrado", "indicative level, not calibrated",
+        "Richtwert, nicht kalibriert", "ориентировочно, не калибровано"
+    },
+    [STR_LBL_MIC] = {"Micro", "Mic", "Mikro", "Микрофон"},
+    [STR_LBL_AUDIO] = {"Audio", "Audio", "Audio", "Аудио"},
+    [STR_LBL_HEAP] = {"Memoria", "Heap", "Heap", "Память"},
+    [STR_LBL_UPDATE] = {"Actualizacion", "Update", "Update", "Обновление"},
+    [STR_LBL_NOW] = {"ahora", "now", "jetzt", "сейчас"},
+    // "low"/"high" as words, not "min"/"max": the History page already shows
+    // the window as "60 min", and in Spanish, German and Russian the
+    // abbreviation for minimum is the same word as the unit, which read as two
+    // different "min" values on the same page.
+    [STR_LBL_LO] = {"bajo", "low", "tief", "низ"},
+    [STR_LBL_HI] = {"alto", "high", "hoch", "верх"},
+    [STR_LBL_MIN] = {"min", "min", "min", "мин"},
+    [STR_ST_OK] = {"ok", "ok", "ok", "ок"},
+    [STR_ST_WARN] = {"aviso", "warn", "warn", "предуп"},
+    [STR_ST_OFF] = {"apagado", "off", "aus", "выкл"},
+    [STR_ST_NA] = {"n/d", "n/a", "n/v", "н/д"},
+    [STR_ST_STALE] = {"antiguo", "stale", "veraltet", "устарело"},
+    // History, per series: no valid slot at all vs. a window that is only
+    // partly filled. Only the first is "no data".
+    [STR_HIST_GAP] = {"sin datos", "no data", "keine Daten", "нет данных"},
+    [STR_HIST_PARTIAL] = {"parcial", "partial", "teilweise", "частично"},
 };
 
 // Air quality levels: ES, EN, DE, RU.

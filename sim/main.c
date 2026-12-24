@@ -14,12 +14,18 @@
 #include <SDL2/SDL.h>
 
 #include "air.h"
+#include "diag_report.h"
+#include "fw_meta.h"
 #include "history.h"
 #include "i18n.h"
 #include "ui.h"
 
 #define HOR_RES 466
 #define VER_RES 466
+
+// The firmware's SAMPLE_STALE_S. Kept as a literal here so the simulator does
+// not have to pull in app_main.c, and so the two can be compared by eye.
+#define SIM_STALE_AFTER_S 15
 
 #define INITIAL_HISTORY_SECONDS (3LL * 3600LL)
 #define HISTORY_SAMPLE_INTERVAL 20
@@ -38,8 +44,100 @@
 enum {
     SC_GOOD = 0,
     SC_NORMAL,
-    SC_BAD
+    SC_BAD,
+
+    // Failure fixtures. Each one makes a state reachable in the simulator that
+    // would otherwise only be reasoned about: no SEN66, no Wi-Fi (so no MQTT),
+    // a reading that is minutes old, and an empty history window.
+    SC_NOSENSOR,
+    SC_NONET,
+    SC_STALE,
+    SC_NOHIST,
+
+    // History-window fixtures. The five states of the History page (no data,
+    // partial, complete, stale, not available) cannot all be reached by
+    // waiting: a complete window needs an hour of samples and a partial one
+    // needs an hour minus a bit. These shape the window directly so every
+    // state -- and, above all, two series in DIFFERENT states at once -- is
+    // one command away.
+    SC_HISTPART,   // window filled for its newest part only -> partial
+    SC_HISTEMPTY,  // a current reading, but no valid slot in the window
+    SC_HISTGAPCO2, // CO2 absent, PM2.5 present: the two columns differ
+    SC_HISTGAPPM,  // PM2.5 absent, CO2 present: the mirror image
+
+    // The microphone is absent and the SEN66 is not. The mirror of the
+    // nosensor fixture, which is what makes "one source never takes the other
+    // down with it" observable in both directions.
+    SC_NOMIC
 };
+
+// The SEN66 is absent in one fixture; the microphone is a separate subsystem
+// and keeps reporting there.
+static bool scenario_has_sensor(int scenario) {
+    return scenario != SC_NOSENSOR;
+}
+
+// The microphone reports again in SC_NOMIC's mirror, and not in SC_NOMIC
+// itself. Two fixtures, because one direction of independence is not evidence.
+static bool scenario_has_mic(int scenario) {
+    return scenario != SC_NOMIC;
+}
+
+// Wi-Fi and MQTT are both down in one fixture. Nothing local depends on them.
+static bool scenario_has_net(int scenario) {
+    return scenario != SC_NONET;
+}
+
+// How much of the chart window the preload fills. The chart shows one hour
+// (60 points of one minute); filling less than that is what "partial" means.
+static int64_t scenario_preload_seconds(int scenario) {
+    if (scenario == SC_HISTPART) {
+        // A quarter of the window: the newest 15 of the 60 minutes, so the
+        // line has a real shape and the statistics have real extremes while
+        // the window is visibly not full.
+        return 15LL * 60LL;
+    }
+
+    return INITIAL_HISTORY_SECONDS;
+}
+
+// Whether the preload stores measurements or only advances the timeline.
+static bool scenario_pushes_history(int scenario) {
+    return scenario != SC_HISTEMPTY;
+}
+
+// One table for the names and their ids, so the parser and the log cannot
+// drift apart: a scenario that can be selected can also be named in a capture
+// directory or a bug report.
+static const struct {
+    const char *name;
+    int id;
+} SCENARIOS[] = {
+    {"good", SC_GOOD},
+    {"normal", SC_NORMAL},
+    {"bad", SC_BAD},
+    {"nosensor", SC_NOSENSOR},
+    {"nonet", SC_NONET},
+    {"stale", SC_STALE},
+    {"nohist", SC_NOHIST},
+    {"histpart", SC_HISTPART},
+    {"histempty", SC_HISTEMPTY},
+    {"histgapco2", SC_HISTGAPCO2},
+    {"histgappm", SC_HISTGAPPM},
+    {"nomic", SC_NOMIC},
+};
+
+#define SCENARIO_COUNT (sizeof(SCENARIOS) / sizeof(SCENARIOS[0]))
+
+static const char *scenario_name(int scenario) {
+    for (size_t i = 0; i < SCENARIO_COUNT; i++) {
+        if (SCENARIOS[i].id == scenario) {
+            return SCENARIOS[i].name;
+        }
+    }
+
+    return "normal";
+}
 
 static air_history_t s_hist;
 
@@ -98,6 +196,17 @@ static int64_t s_brightness_after = -1;
 // Balanced profile. -1 keeps the default.
 static int64_t s_shift_interval = -1;
 
+// --pages MASK: the visible-page mask handed to ui_init(), in the CURRENT page
+// layout (bit 0 Overview ... bit 5 System). 0 keeps every page, which is what
+// a device with no saved mask does.
+static uint32_t s_pages_mask;
+
+// --burst N: before the event loop, hand ui_update() N identical samples and
+// then N changing ones, timing both and bracketing both with mallinfo2(). This
+// is the measurement behind "an update that changes nothing costs nothing and
+// allocates nothing"; without it that claim would only be an opinion.
+static int s_burst;
+
 static void sim_set_brightness(uint8_t level) {
     s_panel_level = level;
 }
@@ -125,6 +234,145 @@ static void counting_flush_cb(
     }
 }
 
+// Total widgets in a tree, counted rather than assumed: it is the "object
+// count" column of the performance notes and the only way to see that a page
+// was built once instead of per update.
+static void synth(air_sample_t *sample, int64_t t, int scenario); // defined below
+
+static uint32_t count_objects(const lv_obj_t *obj) {
+    if (obj == NULL) {
+        return 0;
+    }
+
+    uint32_t total = 1;
+    const uint32_t children = lv_obj_get_child_count(obj);
+
+    for (uint32_t i = 0; i < children; i++) {
+        total += count_objects(lv_obj_get_child(obj, (int32_t) i));
+    }
+
+    return total;
+}
+
+static uint32_t count_all_objects(void) {
+    // One display in this app, so the active screen is the whole tree.
+    return count_objects(lv_screen_active());
+}
+
+#if defined(__GLIBC__)
+#include <malloc.h>
+
+static long heap_in_use(void) {
+    struct mallinfo2 info = mallinfo2();
+    return (long) info.uordblks;
+}
+#else
+// Without glibc there is no process-wide allocator readout; report zero and
+// say so, rather than inventing a number.
+static long heap_in_use(void) {
+    return 0;
+}
+#endif
+
+// Time one burst of identical ui_update() calls and one of changing ones, and
+// report both with the heap in use before and after.
+//
+// The two bursts answer two different questions. "identical" is the steady
+// state -- a room that is not changing -- and it must cost no rendering at all.
+// "changing" is the worst case per tick. Rendering is not inside the timing:
+// the invalidations are simply queued, and one lv_timer_handler() call at the
+// end of each burst counts the flushes they produced.
+static void run_burst_probe(int64_t virtual_time, int scenario) {
+    if (s_burst <= 0) {
+        return;
+    }
+
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+
+    air_sample_t *changing_samples =
+            calloc((size_t) s_burst, sizeof(*changing_samples));
+
+    if (changing_samples == NULL) {
+        printf("Burst probe: out of memory\n");
+        return;
+    }
+
+    air_sample_t steady;
+
+    air_sample_clear(&steady);
+    synth(&steady, virtual_time, scenario);
+
+    for (int i = 0; i < s_burst; i++) {
+        air_sample_clear(&changing_samples[i]);
+        synth(&changing_samples[i], virtual_time - s_burst + i, scenario);
+    }
+
+    const uint32_t objects_before = count_all_objects();
+    const long heap_before = heap_in_use();
+
+    // Bring the display up to date with the steady sample first, outside the
+    // measurement: the first frame with real numbers fills the glyph cache and
+    // invalidates the whole page, and neither belongs to the burst being timed.
+    ui_update(&steady);
+    lv_refr_now(NULL);
+    ui_update(&steady);
+    lv_refr_now(NULL);
+
+    for (int b = 0; b < 3; b++) {
+        // The third burst repeats the changing one: the first pass fills the
+        // glyph cache with digits it had not drawn yet, and if anything were
+        // allocated per update the second pass would grow the heap as much as
+        // the first one did.
+        const bool changing = (b != 0);
+        const char *label = b == 0   ? "identical"
+                            : b == 1 ? "changing"
+                                     : "changing again";
+        const long heap_start = heap_in_use();
+        const uint64_t t0 = SDL_GetPerformanceCounter();
+
+        for (int i = 0; i < s_burst; i++) {
+            ui_update(changing ? &changing_samples[i] : &steady);
+        }
+
+        const uint64_t t1 = SDL_GetPerformanceCounter();
+
+        // The invalidations are rendered deliberately, because a refresh
+        // period of 33 ms would otherwise let them sit in the queue and the
+        // flush count would say nothing.
+        const uint32_t flushes_start = s_flush_count;
+        const uint64_t pixels_start = s_flush_pixels;
+
+        lv_refr_now(NULL);
+
+        const double ms = (double) (t1 - t0) * 1000.0 / (double) freq;
+
+        printf(
+            "Burst %-12s n=%d  ui_update_total=%.3f ms  per_update=%.4f ms  "
+            "heap_delta=%ld B  flushes=%u  pixels=%" PRIu64 "\n",
+            label,
+            s_burst,
+            ms,
+            ms / (double) s_burst,
+            heap_in_use() - heap_start,
+            (unsigned) (s_flush_count - flushes_start),
+            s_flush_pixels - pixels_start
+        );
+        fflush(stdout);
+    }
+
+    free(changing_samples);
+
+    printf(
+        "Objects: %u after the build, %u after the bursts; "
+        "process heap %ld B -> %ld B\n",
+        (unsigned) objects_before,
+        (unsigned) count_all_objects(),
+        heap_before,
+        heap_in_use()
+    );
+    fflush(stdout);
+}
+
 // -----------------------------------------------------------------------------
 // Command-line parsing
 // -----------------------------------------------------------------------------
@@ -138,7 +386,9 @@ static void print_usage(const char *program) {
         "  --lang CODE            UI language: en, ru, de, es\n"
         "  --page N               Open page 0-5\n"
         "  --warp N               Virtual time speed (default: 1)\n"
-        "  --scenario NAME        good, normal or bad\n"
+        "  --scenario NAME        good, normal, bad, nosensor, nonet,\n"
+        "                         stale, nohist, histpart, histempty,\n"
+        "                         histgapco2, histgappm or nomic\n"
         "  --offset SEC           Shift the virtual clock and simulation phase\n"
         "  --idle-log             Log screen power transitions and refresh activity\n"
         "  --idle-after SEC       Force the inactivity timeout even with --shots\n"
@@ -191,24 +441,19 @@ static bool parse_integer(
     return true;
 }
 
+// One table for the names and their ids, so the parser and the log cannot
+// drift apart: a scenario that can be selected can also be named in a capture
+// directory or a bug report.
 static bool parse_scenario(const char *name, int *scenario) {
     if (name == NULL || scenario == NULL) {
         return false;
     }
 
-    if (strcmp(name, "good") == 0) {
-        *scenario = SC_GOOD;
-        return true;
-    }
-
-    if (strcmp(name, "normal") == 0) {
-        *scenario = SC_NORMAL;
-        return true;
-    }
-
-    if (strcmp(name, "bad") == 0) {
-        *scenario = SC_BAD;
-        return true;
+    for (size_t i = 0; i < SCENARIO_COUNT; i++) {
+        if (strcmp(name, SCENARIOS[i].name) == 0) {
+            *scenario = SCENARIOS[i].id;
+            return true;
+        }
     }
 
     return false;
@@ -344,8 +589,13 @@ static bool parse_arguments(
             }
 
             if (!parse_scenario(argv[++i], scenario)) {
-                fprintf(stderr,
-                        "Unknown scenario. Use good, normal or bad\n");
+                fprintf(stderr, "Unknown scenario. Use");
+
+                for (size_t s = 0; s < SCENARIO_COUNT; s++) {
+                    fprintf(stderr, "%s %s", s == 0 ? "" : ",", SCENARIOS[s].name);
+                }
+
+                fprintf(stderr, "\n");
                 return false;
             }
         } else if (strcmp(arg, "--idle-log") == 0) {
@@ -356,6 +606,28 @@ static bool parse_arguments(
              * file-scope state instead of widening parse_arguments() further.
              */
             s_stats = true;
+        } else if (strcmp(arg, "--burst") == 0) {
+            int64_t burst = 0;
+
+            if (i + 1 >= argc ||
+                !parse_integer(argv[i + 1], 1, 100000, &burst)) {
+                fprintf(stderr, "--burst requires a count\n");
+                return false;
+            }
+
+            s_burst = (int) burst;
+            i++;
+        } else if (strcmp(arg, "--pages") == 0) {
+            int64_t mask = 0;
+
+            if (i + 1 >= argc ||
+                !parse_integer(argv[i + 1], 0, 63, &mask)) {
+                fprintf(stderr, "--pages requires a mask from 0 to 63\n");
+                return false;
+            }
+
+            s_pages_mask = (uint32_t) mask;
+            i++;
         } else if (strcmp(arg, "--idle-after") == 0) {
             if (i + 1 >= argc ||
                 !parse_integer(argv[i + 1], 0, INT_MAX, &s_idle_after)) {
@@ -569,6 +841,58 @@ static void synth(
 
     sample->valid = true;
     sample->age_s = 0;
+
+    if (scenario == SC_STALE) {
+        // Real numbers, minutes old: the screen has to say they are not
+        // current instead of presenting them as a live measurement.
+        sample->age_s = 600;
+    }
+
+    /*
+     * Which of the two sources reports.
+     *
+     * They are independent by design, and both directions have a fixture:
+     * nosensor takes the air measurements away and leaves the sound level,
+     * nomic does the opposite. Each metric that its source does not provide
+     * becomes NAN, which is the same thing the device does when a read fails,
+     * and the two History columns are then filled independently.
+     */
+    const bool air_reports = scenario_has_sensor(scenario);
+    const bool mic_reports = scenario_has_mic(scenario);
+
+    for (int m = 0; m < AIR_METRIC_COUNT; m++) {
+        const air_metric_t metric = (air_metric_t) m;
+
+        if (metric == AIR_NOISE) {
+            if (!mic_reports) {
+                sample->v[m] = NAN;
+            }
+
+            continue;
+        }
+
+        if (!air_reports) {
+            sample->v[m] = NAN;
+            continue;
+        }
+
+        // A single failing channel: CO2 alone, or the particulate matter
+        // alone. The point is that one series being empty must not empty the
+        // other, and that a partly filled window is not "no data".
+        if (scenario == SC_HISTGAPCO2 && metric == AIR_CO2) {
+            sample->v[m] = NAN;
+        }
+
+        if (scenario == SC_HISTGAPPM &&
+            (metric == AIR_PM1 || metric == AIR_PM25 ||
+             metric == AIR_PM4 || metric == AIR_PM10)) {
+            sample->v[m] = NAN;
+        }
+    }
+
+    // The overall classification follows the SEN66, so it is unknown whenever
+    // the sensor is not the source of the sample.
+    sample->valid = air_reports;
 }
 
 // -----------------------------------------------------------------------------
@@ -845,10 +1169,17 @@ static void preload_history(
     int scenario) {
     air_history_init(&s_hist, 60);
 
-    // Preload exactly three hours of synthetic measurements.
-    // This gives the charts useful data immediately after startup.
+    // A window that starts empty is its own fixture: the page has to cope with
+    // a history that fills up from nothing.
+    if (scenario == SC_NOHIST) {
+        return;
+    }
+
+    // Preload up to three hours of synthetic measurements, or less when the
+    // fixture is about a partly filled window. This gives the charts useful
+    // data immediately after startup.
     const int64_t start =
-            virtual_time - INITIAL_HISTORY_SECONDS;
+            virtual_time - scenario_preload_seconds(scenario);
 
     air_sample_t sample;
 
@@ -857,6 +1188,13 @@ static void preload_history(
     for (int64_t t = start;
          t < virtual_time;
          t += HISTORY_SAMPLE_INTERVAL) {
+        if (!scenario_pushes_history(scenario)) {
+            // Advance the timeline without storing anything: the window spans
+            // the whole chart and has no measurement in it. See SC_HISTEMPTY.
+            air_history_push(&s_hist, NULL, (time_t) t);
+            continue;
+        }
+
         synth(&sample, t, scenario);
 
         air_history_push(
@@ -865,6 +1203,61 @@ static void preload_history(
             (time_t) t
         );
     }
+}
+
+// -----------------------------------------------------------------------------
+// Synthetic diagnostics
+// -----------------------------------------------------------------------------
+
+// The simulator does not compile diag.c, which needs ESP-IDF, so without a
+// snapshot the System page would always read "n/a". This fills the same struct
+// that diag_collect() fills on the device, so the page and every state the
+// marks can take are reachable here exactly as they would be on the panel.
+static void make_diag(diag_snapshot_t *snap, int scenario) {
+    memset(snap, 0, sizeof(*snap));
+
+    snprintf(snap->version, sizeof(snap->version), "%s", FW_VERSION);
+    snprintf(snap->product, sizeof(snap->product), "AirRing");
+    snprintf(snap->running_slot, sizeof(snap->running_slot), "ota_0");
+    snprintf(snap->ota_state, sizeof(snap->ota_state), "idle");
+
+    for (int i = 0; i < DIAG_SUB_COUNT; i++) {
+        snap->subsys[i].avail = DIAG_AVAIL_OK;
+    }
+
+    switch (scenario) {
+        case SC_NOSENSOR:
+            snap->subsys[DIAG_SUB_SEN66].avail = DIAG_AVAIL_UNAVAILABLE;
+            break;
+
+        case SC_NONET:
+            snap->subsys[DIAG_SUB_WIFI].avail = DIAG_AVAIL_DISABLED;
+            snap->subsys[DIAG_SUB_MQTT].avail = DIAG_AVAIL_DISABLED;
+            break;
+
+        case SC_NOMIC:
+            // The mirror of SC_NOSENSOR: the sound level is the only thing
+            // missing, and the air measurements keep reporting.
+            snap->subsys[DIAG_SUB_AUDIO].avail = DIAG_AVAIL_UNAVAILABLE;
+            break;
+
+        case SC_BAD:
+            // A partially working subsystem and an update in flight, so the
+            // hollow mark and the percentage are reachable too.
+            snap->subsys[DIAG_SUB_AUDIO].avail = DIAG_AVAIL_DEGRADED;
+            snap->subsys[DIAG_SUB_MQTT].avail = DIAG_AVAIL_DEGRADED;
+            snap->ota_busy = true;
+            snap->ota_percent = 42;
+            break;
+
+        default:
+            break;
+    }
+
+    snap->have_heap = true;
+    snap->heap_free = 42800;
+    snap->have_psram_heap = true;
+    snap->psram_free = 3U * 1024U * 1024U;
 }
 
 // -----------------------------------------------------------------------------
@@ -957,9 +1350,15 @@ int main(int argc, char **argv) {
     // -------------------------------------------------------------------------
 
     const ui_config_t cfg = {
-        .pages_mask = (1U << UI_PAGE_COUNT) - 1U,
+        .pages_mask = s_pages_mask != 0
+                          ? s_pages_mask
+                          : (1U << UI_PAGE_COUNT) - 1U,
         .chart_span_min = 60,
         .brightness = 200,
+
+        // The same stale window the firmware uses: a sample older than this is
+        // shown as not current instead of as a live reading.
+        .stale_after_s = SIM_STALE_AFTER_S,
 
         // The Balanced AMOLED care profile, with the shift interval overridable
         // so the shifted layouts can be reached in a few seconds.
@@ -983,6 +1382,14 @@ int main(int argc, char **argv) {
         sim_set_sleep
     );
 
+    // Feed the System page the same snapshot struct that diag_collect() fills on
+    // the device. It arrives after ui_init() here too, in the same order as on
+    // the panel.
+    diag_snapshot_t snap;
+
+    make_diag(&snap, scenario);
+    ui_set_system(&snap);
+
     // A fixed page is used when --page was supplied.
     // Otherwise screenshot mode starts at the summary page and rotates.
     if (page >= 0) {
@@ -993,7 +1400,7 @@ int main(int argc, char **argv) {
 
     printf(
         "SEN66 simulator started: scenario=%s, warp=%d, offset=%" PRId64 "\n",
-        scenario == SC_GOOD ? "good" : scenario == SC_BAD ? "bad" : "normal",
+        scenario_name(scenario),
         warp,
         offset
     );
@@ -1037,6 +1444,9 @@ int main(int argc, char **argv) {
 
     air_sample_t sample;
     air_sample_clear(&sample);
+
+    // --burst: the update-cost probe, before anything is rendered.
+    run_burst_probe(virtual_start, scenario);
 
     // -------------------------------------------------------------------------
     // Main event loop
@@ -1109,9 +1519,13 @@ int main(int argc, char **argv) {
                 scenario
             );
 
+            // The history stores a measurement only when the fixture says the
+            // window has one. SC_HISTEMPTY advances the clock with an empty
+            // slot while the live reading stays valid, which is the only way
+            // to reach "a current number over a window with no data".
             air_history_push(
                 &s_hist,
-                &sample,
+                scenario_pushes_history(scenario) ? &sample : NULL,
                 (time_t) virtual_now
             );
 
@@ -1143,8 +1557,8 @@ int main(int argc, char **argv) {
 
             ui_set_status(
                 hhmm,
-                true,
-                true,
+                scenario_has_net(scenario),
+                scenario_has_net(scenario),
                 "",
                 battery,
                 false
